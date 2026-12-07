@@ -99,7 +99,7 @@ jobs:
 
           # Fresh workspace only: no runner snapshot, OpenCode state,
           # credentials, Docker socket or KVM device is mounted/restored.
-          printf '%s\\n' "$SSH_PUBLIC_KEY" |
+          printf '%s\n' "$SSH_PUBLIC_KEY" |
             docker exec -i "$CONTAINER_NAME" bash -Eeuc '
               install -d -o remote -g remote -m 0700 /home/remote/.ssh
               cat > /home/remote/.ssh/authorized_keys
