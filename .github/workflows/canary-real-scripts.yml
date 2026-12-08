@@ -1,0 +1,174 @@
+name: Level 2 real-script persistence canary
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: "Real-script scenario to execute"
+        required: true
+        default: restore-in-place
+        type: choice
+        options:
+          - restore-in-place
+          - quiesce-and-snapshot
+          - opencode-integrity
+          - carry-forward
+          - hermes-exclusion
+          - flags-off-regression
+      soak_seconds:
+        description: "Optional post-check soak, 0-600 seconds; no artificial default delay"
+        required: false
+        default: "0"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pizzabi-canary-real-scripts-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  real-scripts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      CANARY_RUNNER_ID: pizzabi-canary-real-scripts
+      CANARY_SOURCE_REPOSITORY: imanpr33trai/pizzabi-rdp
+      CANARY_WORKFLOW_PATH: .github/workflows/canary-real-scripts.yml
+      CANARY_ARTIFACT_PREFIX: pizzabi-canary-real-scripts-
+      CANARY_DRIVE_ENABLED: "false"
+      CANARY_DRIVE_SCOPE: pizzabi-rdp-canary/runners/pizzabi-canary-real-scripts
+      PRODUCTION_DRIVE_SCOPE: pizzabi-rdp/runners/pizzabi-remote-01
+      SOURCE_REPO_TOKEN_PRESENT: ${{ secrets.SOURCE_REPO_TOKEN != '' }}
+    steps:
+      # This must remain the first step: no checkout, services, secrets, or state access precede it.
+      - name: Preflight isolation before checkout
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$GITHUB_REPOSITORY" != "im4npr33trai/pizzabi-rdp" ]] || {
+            echo "::error::Refusing to run in the production fork."; exit 1;
+          }
+          [[ "$GITHUB_REPOSITORY" == "imanpr33trai/pizzabi-rdp" ]] || {
+            echo "::error::Canary is restricted to the primary account repository."; exit 1;
+          }
+          case "$GITHUB_REF" in
+            refs/heads/canary/*) ;;
+            *) echo "::error::Canary requires a canary/* ref."; exit 1 ;;
+          esac
+          [[ "$CANARY_RUNNER_ID" == pizzabi-canary-* ]] || {
+            echo "::error::Runner ID is not canary-scoped."; exit 1;
+          }
+          [[ "$CANARY_SOURCE_REPOSITORY" == "$GITHUB_REPOSITORY" ]] || {
+            echo "::error::restore.source_repository must be this repository."; exit 1;
+          }
+          [[ "$CANARY_WORKFLOW_PATH" == ".github/workflows/canary-real-scripts.yml" ]] || {
+            echo "::error::Unexpected canary workflow path."; exit 1;
+          }
+          [[ "$CANARY_ARTIFACT_PREFIX" == pizzabi-canary-* ]] || {
+            echo "::error::Artifact prefix is not canary-scoped."; exit 1;
+          }
+          [[ "$SOURCE_REPO_TOKEN_PRESENT" != "true" ]] || {
+            echo "::error::SOURCE_REPO_TOKEN must be unset."; exit 1;
+          }
+          [[ "$CANARY_DRIVE_ENABLED" == "false" ]] || {
+            echo "::error::Level 2 Drive is disabled."; exit 1;
+          }
+          [[ "$CANARY_DRIVE_SCOPE" != "$PRODUCTION_DRIVE_SCOPE" ]] || {
+            echo "::error::Canary Drive scope overlaps production."; exit 1;
+          }
+          [[ "${{ inputs.scenario }}" =~ ^(restore-in-place|quiesce-and-snapshot|opencode-integrity|carry-forward|hermes-exclusion|flags-off-regression)$ ]] || {
+            echo "::error::Unknown canary scenario."; exit 1;
+          }
+          PREFLIGHT_DIR="$(mktemp -d "$RUNNER_TEMP/canary-preflight.XXXXXX")"
+          trap 'rm -rf "$PREFLIGHT_DIR"' EXIT
+          RAW_BASE="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "$RAW_BASE/.github/runner-persistence.canary-real-scripts.json" \
+            -o "$PREFLIGHT_DIR/config.json"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "$RAW_BASE/tests/canary/preflight.py" \
+            -o "$PREFLIGHT_DIR/preflight.py"
+          TOKEN_ARGS=()
+          [[ "$SOURCE_REPO_TOKEN_PRESENT" != "true" ]] || TOKEN_ARGS+=(--source-token-present)
+          python3 "$PREFLIGHT_DIR/preflight.py" \
+            --config "$PREFLIGHT_DIR/config.json" \
+            --repository "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" \
+            "${TOKEN_ARGS[@]}"
+          echo "Isolation preflight passed before checkout; no handoffs, secrets, Drive, Tailscale, SSH, or production state."
+
+      - name: Checkout canary branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate committed canary configuration
+        run: |
+          set -Eeuo pipefail
+          python3 tests/canary/preflight.py
+          [[ "$CANARY_DRIVE_SCOPE" != "$PRODUCTION_DRIVE_SCOPE" ]]
+
+      - name: Install required real-script tools
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rsync sqlite3 python3-yaml
+          docker info --format '{{.ServerVersion}}'
+          rsync --version
+          sqlite3 --version
+
+      - name: Set up Bun for JavaScript helper tests
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Run selected real-container scenario
+        id: scenario_run
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          SOAK_SECONDS: ${{ inputs.soak_seconds }}
+        run: |
+          set -Eeuo pipefail
+          [[ "$SOAK_SECONDS" =~ ^[0-9]+$ ]] && (( SOAK_SECONDS <= 600 )) || {
+            echo "::error::soak_seconds must be an integer from 0 to 600."; exit 1;
+          }
+          mkdir -p "$RUNNER_TEMP/canary-report"
+          python3 tests/canary/run_real_scripts.py \
+            --scenario "$SCENARIO" \
+            --soak-seconds "$SOAK_SECONDS" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --report "$RUNNER_TEMP/canary-report/result.json" \
+            --temp-parent "$RUNNER_TEMP"
+
+      - name: Run canary unit and static safety tests
+        run: |
+          set -Eeuo pipefail
+          python3 -m unittest discover -s tests/canary -v
+          bun tests/canary/test_artifact_isolation.js
+          while IFS= read -r -d '' script; do bash -n "$script"; done < <(git ls-files '*.sh' -z)
+          python3 -m py_compile $(git ls-files '*.py')
+          python3 - <<'PY'
+          from pathlib import Path
+          import yaml
+          for path in Path('.github/workflows').glob('*.yml'):
+              yaml.safe_load(path.read_text(encoding='utf-8'))
+              print('YAML OK:', path)
+          PY
+
+      - name: Run existing regression suites
+        run: |
+          set -Eeuo pipefail
+          python3 -m unittest discover -s tests/snapshot -v
+          python3 -m unittest discover -s docker/ubuntu-remote/state-image/tests -v
+          bun tests/snapshot/test_artifact_selector.js
+          bun tests/snapshot/test_runner_handoff.js
+
+      - name: Upload canary-only scenario report
+        if: always() && github.repository == 'imanpr33trai/pizzabi-rdp' && startsWith(github.ref, 'refs/heads/canary/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: pizzabi-canary-real-scripts-${{ inputs.scenario }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/canary-report/
+          if-no-files-found: error
+          retention-days: 1

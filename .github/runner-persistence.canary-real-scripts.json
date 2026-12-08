@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "runner": {
+    "id": "pizzabi-canary-real-scripts",
+    "display_name": "Pizzabi isolated real-script canary"
+  },
+  "restore": {
+    "mode": "latest",
+    "source_repository": "imanpr33trai/pizzabi-rdp",
+    "workflow_path": ".github/workflows/canary-real-scripts.yml",
+    "artifact_prefix": "pizzabi-canary-real-scripts-",
+    "retention_days": 1
+  },
+  "handoff": {
+    "remaining_handoffs": 0
+  },
+  "storage": {
+    "provider": "none",
+    "drive_enabled": false,
+    "remote_name": "",
+    "root_folder": "pizzabi-rdp-canary",
+    "runners_folder": "runners",
+    "snapshots_folder": "synthetic-snapshots",
+    "latest_pointer": "canary-latest.json",
+    "retention_count": 1
+  },
+  "production_base_sha": "0412237164149e0bd16cd2af24585cb0ce6ea491"
+}
