@@ -304,11 +304,14 @@ def scenario_quiesce(checks: Checks, work: Path) -> None:
         with container:
             container.exec("cp \"$(command -v sleep)\" /tmp/sshd && cp \"$(command -v sleep)\" /tmp/tailscaled")
             container.exec("cp \"$(command -v python)\" /tmp/opencode")
-            container.exec("printf 'remote:x:1000:1000:remote:/home/remote:/bin/bash\\n' >> /etc/passwd")
+            writer_identity = container.exec("stat -c '%u:%g' /workspace").stdout.strip()
+            writer_uid, writer_gid = writer_identity.split(":", 1)
+            checks.require(writer_uid.isdigit() and writer_gid.isdigit(), f"invalid mount owner: {writer_identity}")
+            container.exec(f"printf 'remote:x:{writer_uid}:{writer_gid}:remote:/home/remote:/bin/bash\\n' >> /etc/passwd")
             service_pids = [container.background("/tmp/sshd 1200"), container.background("/tmp/tailscaled 1200")]
             writer_pids = [
-                container.background("/tmp/opencode /repo/tests/canary/writer.py --text-file /workspace/writer.log", user="1000:1000"),
-                container.background("/tmp/opencode /repo/tests/canary/writer.py --database /home/remote/.local/share/opencode/opencode.sqlite", user="1000:1000"),
+                container.background("/tmp/opencode /repo/tests/canary/writer.py --text-file /workspace/writer.log", user=writer_identity),
+                container.background("/tmp/opencode /repo/tests/canary/writer.py --database /home/remote/.local/share/opencode/opencode.sqlite", user=writer_identity),
             ]
             write_error = None
             try:
