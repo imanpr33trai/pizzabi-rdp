@@ -1,6 +1,12 @@
 "use strict";
 
-const WORKFLOW_PATH = ".github/workflows/arch-remote.yml";
+const DEFAULT_WORKFLOW_PATH = ".github/workflows/arch-remote.yml";
+function getWorkflowPath() {
+  return process.env.RUNNER_WORKFLOW_PATH || DEFAULT_WORKFLOW_PATH;
+}
+function getWorkflowId() {
+  return getWorkflowPath().split("/").pop();
+}
 const ARTIFACT_PREFIX = "linux-remote-workspace-";
 
 function output(core, key, value) {
@@ -11,7 +17,7 @@ function warn(core, message) {
   else if (core && typeof core.notice === "function") core.notice(message);
 }
 function isRunnerWorkflow(run) {
-  return String(run.path || "").split("@", 1)[0] === WORKFLOW_PATH;
+  return String(run.path || "").split("@", 1)[0] === getWorkflowPath();
 }
 function branchFromRef(ref) {
   return String(ref || "").replace(/^refs\/heads\//, "");
@@ -45,7 +51,7 @@ async function guardRunnerSession({
   const { data } = await github.rest.actions.listWorkflowRuns({
     owner: context.repo.owner,
     repo: context.repo.repo,
-    workflow_id: "arch-remote.yml",
+    workflow_id: getWorkflowId(),
     per_page: 100,
   });
   const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
@@ -297,7 +303,10 @@ async function waitForPredecessor({
 }
 
 module.exports = {
-  WORKFLOW_PATH,
+  WORKFLOW_PATH: DEFAULT_WORKFLOW_PATH,
+  DEFAULT_WORKFLOW_PATH,
+  getWorkflowPath,
+  getWorkflowId,
   branchFromRef,
   findPredecessorArtifact,
   guardRunnerSession,

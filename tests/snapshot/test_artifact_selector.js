@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const DEFAULT_WORKFLOW_PATH = ".github/workflows/arch-remote.yml";
 const select = require("../../.github/scripts/select-previous-runner-artifact.js");
 
 function makeApi(repository, runIds) {
@@ -10,7 +11,7 @@ function makeApi(repository, runIds) {
         async getWorkflowRun({ run_id }) {
           if (String(run_id) === String(process.env.PREDECESSOR_RUN_ID)) {
             return { data: {
-              id: Number(run_id), run_number: 130, path: ".github/workflows/arch-remote.yml",
+              id: Number(run_id), run_number: 130, path: process.env.RUNNER_WORKFLOW_PATH || DEFAULT_WORKFLOW_PATH,
               status: "in_progress", conclusion: null, run_attempt: 1,
               head_sha: "predecessor-sha", head_branch: "Singh"
             }};
@@ -21,9 +22,10 @@ function makeApi(repository, runIds) {
             head_sha: "pinned-sha", head_branch: "Singh"
           }};
         },
-        async listWorkflowRuns() {
+        async listWorkflowRuns({ workflow_id }) {
+          assert.equal(workflow_id, (process.env.RUNNER_WORKFLOW_PATH || DEFAULT_WORKFLOW_PATH).split("/").pop());
           return { data: { workflow_runs: runIds.map(id => ({
-            id, run_number: id, path: ".github/workflows/arch-remote.yml",
+            id, run_number: id, path: process.env.RUNNER_WORKFLOW_PATH || DEFAULT_WORKFLOW_PATH,
             status: "completed", conclusion: "success", run_attempt: 1,
             created_at: new Date(id * 1000).toISOString(),
             head_sha: "sha-" + id, head_branch: "Singh"
@@ -43,7 +45,9 @@ function makeApi(repository, runIds) {
   };
 }
 
-async function run(mode, predecessor = "") {
+async function run(mode, predecessor = "", workflowPath = "") {
+  if (workflowPath) process.env.RUNNER_WORKFLOW_PATH = workflowPath;
+  else delete process.env.RUNNER_WORKFLOW_PATH;
   process.env.RESTORE_MODE = mode;
   process.env.RUNNER_ID = "pizzabi-remote-01";
   process.env.SOURCE_REPOSITORY = "im4npr33trai/pizzabi-rdp";
@@ -94,7 +98,9 @@ async function run(mode, predecessor = "") {
   const pinned = await run("pinned");
   assert.equal(pinned.length, 1);
   assert.equal(pinned[0].run_id, "47467788256");
-  process.stdout.write("Artifact selector tests passed.\n");
+  const canary = await run("latest", "", ".github/workflows/arch-remote-canary.yml");
+  assert.deepEqual(canary.map(item => item.run_id), ["130", "125", "120"]);
+  process.stdout.write("Artifact selector default and canary workflow-path tests passed.\n");
 })().catch(error => {
   process.stderr.write(String(error.stack || error) + "\n");
   process.exitCode = 1;

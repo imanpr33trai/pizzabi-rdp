@@ -1,6 +1,10 @@
 "use strict";
 
+const DEFAULT_WORKFLOW_PATH = ".github/workflows/arch-remote.yml";
+
 module.exports = async function selectPreviousRunnerArtifacts({ github, context, core, sourceGithub }) {
+  const workflowPath = process.env.RUNNER_WORKFLOW_PATH || DEFAULT_WORKFLOW_PATH;
+  const workflowId = workflowPath.split("/").pop();
   const mode = process.env.RESTORE_MODE;
   const runnerId = process.env.RUNNER_ID;
   const driveRestored = process.env.DRIVE_RESTORED === "true";
@@ -111,7 +115,7 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
       const attempt = Number(run.run_attempt || 1);
       const expectedName = "linux-remote-workspace-" + runnerId + "-" +
         predecessorRunId + "-" + attempt;
-      if (run.path !== ".github/workflows/arch-remote.yml" ||
+      if (run.path !== workflowPath ||
           run.head_branch !== process.env.TARGET_BRANCH ||
           predecessorArtifactName !== expectedName) {
         core.warning("Predecessor artifact metadata does not match this runner workflow/branch.");
@@ -160,7 +164,7 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
       let runs;
       try {
         runs = await entry.api.rest.actions.listWorkflowRuns({
-          owner, repo, workflow_id: "arch-remote.yml",
+          owner, repo, workflow_id: workflowId,
           branch: process.env.TARGET_BRANCH, status: "completed",
           sort: "created", direction: "desc", per_page: 100
         });
@@ -170,7 +174,7 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
       }
       for (const run of runs.data.workflow_runs) {
         if (String(run.id) === String(context.runId) ||
-            run.path !== ".github/workflows/arch-remote.yml" ||
+            run.path !== workflowPath ||
             run.status !== "completed" || run.conclusion !== "success") continue;
         if (driveRestored && (Number(run.id) < driveRunId ||
             (Number(run.id) === driveRunId && !driveRestoreIncomplete))) continue;

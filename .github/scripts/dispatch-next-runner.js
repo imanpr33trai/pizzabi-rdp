@@ -1,6 +1,12 @@
 "use strict";
 
-const WORKFLOW_ID = "arch-remote.yml";
+const DEFAULT_WORKFLOW_PATH = ".github/workflows/arch-remote.yml";
+function getWorkflowPath() {
+  return process.env.RUNNER_WORKFLOW_PATH || DEFAULT_WORKFLOW_PATH;
+}
+function getWorkflowId() {
+  return getWorkflowPath().split("/").pop();
+}
 const HANDOFF_PREFIX = "Pizzabi handoff from ";
 
 async function dispatchNextRunner({
@@ -16,6 +22,7 @@ async function dispatchNextRunner({
     throw new Error("Early dispatch requires token, repository, branch, and numeric parentRunId.");
   }
   const base = apiUrl.replace(/\/$/, "");
+  const workflowId = getWorkflowId();
   const headers = {
     Authorization: "Bearer " + token,
     Accept: "application/vnd.github+json",
@@ -24,7 +31,7 @@ async function dispatchNextRunner({
   };
   const marker = HANDOFF_PREFIX + String(parentRunId);
   const listUrl = base + "/repos/" + encodeURIComponent(owner) + "/" +
-    encodeURIComponent(repo) + "/actions/workflows/" + WORKFLOW_ID +
+    encodeURIComponent(repo) + "/actions/workflows/" + encodeURIComponent(workflowId) +
     "/runs?branch=" + encodeURIComponent(branch) + "&per_page=100";
   const listed = await fetchImpl(listUrl, { method: "GET", headers });
   if (!listed.ok) throw new Error("Could not check for an existing successor (HTTP " + listed.status + ").");
@@ -42,7 +49,7 @@ async function dispatchNextRunner({
   }
 
   const dispatchUrl = base + "/repos/" + encodeURIComponent(owner) + "/" +
-    encodeURIComponent(repo) + "/actions/workflows/" + WORKFLOW_ID + "/dispatches";
+    encodeURIComponent(repo) + "/actions/workflows/" + encodeURIComponent(workflowId) + "/dispatches";
   const created = await fetchImpl(dispatchUrl, {
     method: "POST",
     headers,
