@@ -109,6 +109,21 @@ class Container:
         )
         return result.returncode == 0
 
+    def process_evidence(self, pids: list[str]) -> str:
+        states = self.exec(
+            "for p in " + " ".join(pids) + "; do "
+            "if [ -r /proc/$p/status ]; then echo PID=$p; "
+            "grep -E '^(Name|State|Uid):' /proc/$p/status; "
+            "tr '\\0' ' ' < /proc/$p/cmdline; echo; else echo PID=$p missing; fi; done",
+            check=False,
+        ).stdout
+        logs = self.exec(
+            "for f in /tmp/canary-process*.log; do "
+            "[ -f \"$f\" ] || continue; echo LOG=$f; tail -20 \"$f\"; done",
+            check=False,
+        ).stdout
+        return states + logs
+
 
 def prepare_container(root: Path, name: str) -> tuple[dict[str, Path], Container]:
     paths = {
@@ -133,6 +148,29 @@ def sqlite_value(path: Path) -> str:
         return str(row[0])
     finally:
         connection.close()
+
+
+def wait_for_writer_output(seed: SeedState, timeout: float = 10.0) -> str:
+    deadline = time.monotonic() + timeout
+    database = seed.paths["opencode-data"] / "opencode.sqlite"
+    log = seed.paths["workspace"] / "writer.log"
+    while time.monotonic() < deadline:
+        text_ready = log.is_file() and log.stat().st_size > 0
+        database_ready = False
+        try:
+            connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=0.2)
+            try:
+                database_ready = connection.execute(
+                    "SELECT COUNT(*) FROM sessions WHERE id LIKE 'writer-%'"
+                ).fetchone()[0] > 0
+            finally:
+                connection.close()
+        except sqlite3.Error:
+            pass
+        if text_ready and database_ready:
+            return "workspace and SQLite writers produced rows before quiesce"
+        time.sleep(0.1)
+    raise CanaryError("writers did not produce workspace and SQLite output before the readiness deadline")
 
 
 def sqlite_value_from_archive(archive: Path, work: Path) -> str:
@@ -272,9 +310,16 @@ def scenario_quiesce(checks: Checks, work: Path) -> None:
                 container.background("/tmp/opencode /repo/tests/canary/writer.py --text-file /workspace/writer.log", user="1000:1000"),
                 container.background("/tmp/opencode /repo/tests/canary/writer.py --database /home/remote/.local/share/opencode/opencode.sqlite", user="1000:1000"),
             ]
+            write_error = None
+            try:
+                wait_for_writer_output(seed)
+            except CanaryError as error:
+                write_error = error
+            started = all(container.alive(pid) for pid in service_pids + writer_pids) and write_error is None
+            startup_evidence = "" if started else container.process_evidence(service_pids + writer_pids)
             checks.check("stand-in writers and protected services started", lambda: (
-                checks.require(all(container.alive(pid) for pid in service_pids + writer_pids), "a stand-in process exited early"),
-                f"writers={','.join(writer_pids)} protected={','.join(service_pids)}",
+                checks.require(started, f"a stand-in failed readiness: {write_error}\n" + startup_evidence),
+                f"writers={','.join(writer_pids)} protected={','.join(service_pids)}; real writes observed",
             )[-1])
             paths = "/workspace /home/remote/.local/share/opencode /home/remote/.config/opencode /home/remote/.hermes"
             result = run([
