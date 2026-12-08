@@ -14,9 +14,11 @@ synthetic state and real Docker bind mounts. It is independent of the older
 - `tests/canary/preflight.py`
 - `tests/canary/test_canary.py`
 - `tests/canary/test_artifact_isolation.js`
+- `tests/canary/test_required_tools.py`
 - `tests/canary/README.md`
 
-No existing production file is modified.
+No existing production file is modified. The follow-up commit changes only the
+existing test `tests/snapshot/test_runner_handoff.js` plus canary tests/docs.
 
 ## Isolation contract
 
@@ -128,14 +130,14 @@ the workflow repeats them after the selected scenario.
 All 29 scenario checks passed locally. GitHub-hosted CI was not dispatched;
 these durations do not include CI queue/setup time and are not handoff metrics.
 
-### Known existing red check
+### Deterministic handoff fixture and required tools
 
-At the current Singh base, `tests/snapshot/test_runner_handoff.js` fails under
-Bun before any canary files are involved: its fixed `2026-12-07T16:00:00Z`
-conflict fixture is now older than the seven-hour stale threshold, so the helper
-returns `active_session_stale` instead of the test's expected
-`independent_session_already_active`. The canary does not remove or relax this
-check. Consequently, a dispatched scenario can report PASS in its own table while
-the overall job later reports FAIL in **Run existing regression suites**. The
-scenario report is still uploaded with one-day retention. This pre-existing
-failure needs an owner-reviewed fix outside the Level 2 canary scope.
+A test-only follow-up injects `2026-12-07T17:00:00Z` as the fixed clock for every
+concurrency-guard fixture call in `test_runner_handoff.js`. No assertion was
+changed; the full handoff JavaScript suite passes under Bun.
+
+`test_required_tools.py` invokes the public canary entrypoint with an isolated
+PATH and removes `rsync`, `sqlite3`, or Docker in turn. Each case must exit 1,
+print `required tools / Docker` with **FAIL**, emit no **SKIP**, and write a failed
+JSON report with `runtime_verified=false`. Thus a missing required tool fails
+before the scenario rather than being skipped.

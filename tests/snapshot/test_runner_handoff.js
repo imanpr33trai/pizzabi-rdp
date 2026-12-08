@@ -116,13 +116,14 @@ async function testConcurrencyGuard() {
   });
   const api = githubFor({});
   const contextFor = (runId) => ({ ...context, runId });
+  const nowMs = Date.parse("2026-12-07T17:00:00.000Z");
 
   // Manual dispatch conflicts with a live session and is visibly rejected when
   // overlap mode is enabled. With overlap disabled GitHub concurrency queues it.
   api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [active(101)] } });
   const manual = await guardRunnerSession({
     github: api, context: contextFor(900), core, runnerId: "pizzabi-remote-01",
-    overlapEnabled: true,
+    overlapEnabled: true, now: () => nowMs,
   });
   assert.equal(manual.allowed, false);
   assert.equal(manual.reason, "independent_session_already_active");
@@ -141,7 +142,7 @@ async function testConcurrencyGuard() {
   ] } });
   const child = await guardRunnerSession({
     github: api, context: contextFor(900), core, runnerId: "pizzabi-remote-01",
-    predecessorRunId: "123",
+    predecessorRunId: "123", now: () => nowMs,
   });
   assert.equal(child.allowed, true);
   assert.equal(child.reason, "declared_predecessor_overlap");
@@ -159,7 +160,7 @@ async function testConcurrencyGuard() {
   api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: siblingRuns } });
   const winner = await guardRunnerSession({
     github: api, context: contextFor(204), core, runnerId: "pizzabi-remote-01",
-    predecessorRunId: "123",
+    predecessorRunId: "123", now: () => nowMs,
   });
   assert.equal(winner.allowed, true);
   assert.equal(winner.reason, "deterministic_duplicate_successor_winner");
@@ -168,7 +169,7 @@ async function testConcurrencyGuard() {
   visibleSummary = "";
   const loser = await guardRunnerSession({
     github: api, context: contextFor(205), core, runnerId: "pizzabi-remote-01",
-    predecessorRunId: "123",
+    predecessorRunId: "123", now: () => nowMs,
   });
   assert.equal(loser.allowed, false);
   assert.equal(loser.reason, "duplicate_successor_not_elected");
@@ -178,7 +179,6 @@ async function testConcurrencyGuard() {
   // A run older than the stale threshold remains blocked but gets actionable
   // visibility. The guard never calls cancelWorkflowRun or bypasses the lock.
   visibleSummary = "";
-  const nowMs = Date.parse("2026-12-07T17:00:00.000Z");
   api.rest.actions.listWorkflowRuns = async () => ({ data: { workflow_runs: [
     active(111, { created_at: "2026-12-07T08:00:00.000Z" }),
   ] } });
