@@ -79,11 +79,19 @@ artificial delay and does not measure a handoff gap; that belongs to Level 3.
 
 ## Owner-only dispatch
 
-The implementation agent does not push or dispatch workflows. The owner first
+No push or dispatch occurs without explicit owner approval. The owner first
 publishes the reviewed canary branch from the primary checkout:
 
 ```bash
 git push --set-upstream origin canary/real-scripts
+```
+
+GitHub requires a dispatched workflow definition to exist on the default branch.
+Do **not** merge the canary to Singh merely to satisfy this. With explicit owner
+approval, temporarily set only the primary repository's default branch:
+
+```bash
+gh api --method PATCH repos/imanpr33trai/pizzabi-rdp -f default_branch=canary/real-scripts
 ```
 
 Then dispatch any scenario against that exact branch in the primary repository:
@@ -97,11 +105,19 @@ gh workflow run canary-real-scripts.yml --repo imanpr33trai/pizzabi-rdp --ref ca
 gh workflow run canary-real-scripts.yml --repo imanpr33trai/pizzabi-rdp --ref canary/real-scripts -f scenario=flags-off-regression -f soak_seconds=0
 ```
 
-Watch the selected run in the primary repository:
+Watch each run in the primary repository **before dispatching the next one**.
+GitHub concurrency retains only one pending run and cancels intermediate queued
+runs when several are dispatched rapidly:
 
 ```bash
 gh run list --repo imanpr33trai/pizzabi-rdp --workflow canary-real-scripts.yml --limit 10
-gh run watch --repo imanpr33trai/pizzabi-rdp RUN_ID
+gh run watch --repo imanpr33trai/pizzabi-rdp RUN_ID --exit-status
+```
+
+After the authorized dispatch sequence, restore Singh immediately:
+
+```bash
+gh api --method PATCH repos/imanpr33trai/pizzabi-rdp -f default_branch=Singh
 ```
 
 Do not use `im4npr33trai/pizzabi-rdp`, do not add a push trigger, and do not merge
@@ -110,11 +126,9 @@ this branch to Singh without owner approval.
 ## Verification status
 
 The six drivers have run locally against real Docker containers and synthetic
-state. This is developer-machine evidence, not GitHub-hosted-runner evidence.
-No GitHub workflow has been dispatched from this branch, so CI execution and its
-per-scenario results remain **NOT RUN / owner dispatch required**. Existing
-regression suites and all static checks are run locally before the canary commit;
-the workflow repeats them after the selected scenario.
+state, and all six have now passed in GitHub Actions on commit `1160f22`. The
+primary repository's default branch was restored to `Singh` after the authorized
+dispatches. Level 3 has not been started.
 
 ### Local real-container results
 
@@ -127,8 +141,26 @@ the workflow repeats them after the selected scenario.
 | `hermes-exclusion` | PASS | 4 | 4.0s |
 | `flags-off-regression` | PASS | 3 | 3.6s |
 
-All 29 scenario checks passed locally. GitHub-hosted CI was not dispatched;
-these durations do not include CI queue/setup time and are not handoff metrics.
+All 29 scenario checks passed locally. These durations do not include CI
+queue/setup time and are not handoff metrics.
+
+### GitHub Actions results
+
+Every scenario passed on `1160f22` with the full canary and existing regression
+steps:
+
+| Scenario | Actions run | Result |
+|---|---|---|
+| `restore-in-place` | [48078080344](https://github.com/imanpr33trai/pizzabi-rdp/actions/runs/48078080344) | PASS |
+| `quiesce-and-snapshot` | [48074421186](https://github.com/imanpr33trai/pizzabi-rdp/actions/runs/48074421186) | PASS |
+| `opencode-integrity` | [48074886487](https://github.com/imanpr33trai/pizzabi-rdp/actions/runs/48074886487) | PASS |
+| `carry-forward` | [48076877676](https://github.com/imanpr33trai/pizzabi-rdp/actions/runs/48076877676) | PASS |
+| `hermes-exclusion` | [48074899100](https://github.com/imanpr33trai/pizzabi-rdp/actions/runs/48074899100) | PASS |
+| `flags-off-regression` | [48078828407](https://github.com/imanpr33trai/pizzabi-rdp/actions/runs/48078828407) | PASS |
+
+Earlier failures were limited to the intentional token preflight, a quiesce
+fixture readiness/ownership issue, and queued-run cancellations. Those were
+superseded by the final runs above; no assertion was weakened.
 
 ### Deterministic handoff fixture and required tools
 
