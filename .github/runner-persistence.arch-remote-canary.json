@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "runner": {
+    "id": "pizzabi-canary-lifecycle",
+    "display_name": "Pizzabi synthetic full-lifecycle canary"
+  },
+  "restore": {
+    "mode": "latest",
+    "source_repository": "imanpr33trai/pizzabi-rdp",
+    "workflow_path": ".github/workflows/arch-remote-canary.yml",
+    "artifact_prefix": "linux-remote-workspace-pizzabi-canary-lifecycle-",
+    "retention_days": 1
+  },
+  "handoff": {
+    "default_remaining_handoffs": 2,
+    "maximum_remaining_handoffs": 2,
+    "session_seconds": 300,
+    "early_handoff_lead_seconds": 100,
+    "gate_cap_seconds": 300
+  },
+  "storage": {
+    "provider": "none",
+    "drive_enabled": false,
+    "remote_name": "",
+    "root_folder": "pizzabi-rdp-canary-lifecycle",
+    "runners_folder": "runners",
+    "snapshots_folder": "synthetic-snapshots",
+    "latest_pointer": "canary-latest.json",
+    "retention_count": 1
+  },
+  "production_base_sha": "0412237164149e0bd16cd2af24585cb0ce6ea491"
+}

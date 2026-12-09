@@ -14,6 +14,7 @@ async function dispatchNextRunner({
   apiUrl = "https://api.github.com",
   token, owner, repo, branch, parentRunId,
   continueRunner = true,
+  extraInputs = {},
 }) {
   if (String(continueRunner).toLowerCase() !== "true") {
     return { dispatched: false, reason: "continue_runner_disabled" };
@@ -30,6 +31,12 @@ async function dispatchNextRunner({
     "Content-Type": "application/json",
   };
   const marker = HANDOFF_PREFIX + String(parentRunId);
+  if (typeof extraInputs !== "object" || Array.isArray(extraInputs) || extraInputs === null) {
+    throw new Error("extraInputs must be an object.");
+  }
+  if (Object.keys(extraInputs).some((key) => key in { continue_runner: true, predecessor_run_id: true })) {
+    throw new Error("extraInputs cannot override dispatch defaults.");
+  }
   const listUrl = base + "/repos/" + encodeURIComponent(owner) + "/" +
     encodeURIComponent(repo) + "/actions/workflows/" + encodeURIComponent(workflowId) +
     "/runs?branch=" + encodeURIComponent(branch) + "&per_page=100";
@@ -58,6 +65,7 @@ async function dispatchNextRunner({
       inputs: {
         continue_runner: String(continueRunner).toLowerCase(),
         predecessor_run_id: String(parentRunId),
+        ...extraInputs,
       },
     }),
   });

@@ -252,6 +252,36 @@ async function testDispatchWorkflowPathConfiguration() {
   assert.ok(urls.every(url => url.includes("/actions/workflows/arch-remote-canary.yml/")));
   delete process.env.RUNNER_WORKFLOW_PATH;
 }
+
+async function testDispatchExtraInputs() {
+  let body;
+  const fetchImpl = async (_url, options = {}) => {
+    if (options.method === "POST") {
+      body = JSON.parse(options.body).inputs;
+      return { ok: true, status: 204 };
+    }
+    return { ok: true, status: 200, json: async () => ({ workflow_runs: [] }) };
+  };
+  const result = await dispatchNextRunner({
+    fetchImpl, token: "test", owner: "owner", repo: "repo", branch: "canary/full-lifecycle",
+    parentRunId: "123", continueRunner: true,
+    extraInputs: { scenario: "baseline", remaining_handoffs: "1" },
+  });
+  assert.equal(result.dispatched, true);
+  assert.deepEqual(body, {
+    continue_runner: "true",
+    predecessor_run_id: "123",
+    scenario: "baseline",
+    remaining_handoffs: "1",
+  });
+  await assert.rejects(
+    dispatchNextRunner({
+      fetchImpl, token: "test", owner: "owner", repo: "repo", branch: "Singh",
+      parentRunId: "123", continueRunner: true,
+      extraInputs: { continue_runner: "false" },
+    })
+  );
+}
 async function testDispatchIdempotency() {
   const marker = "Pizzabi handoff from 123";
   let posts = 0;
@@ -334,6 +364,7 @@ async function testCompletedSuccessorDoesNotBlockDispatch() {
   await testGateOutcomes();
   await testConcurrencyGuard();
   await testDispatchWorkflowPathConfiguration();
+  await testDispatchExtraInputs();
   await testDispatchIdempotency();
   await testCompletedSuccessorDoesNotBlockDispatch();
   console.log("Runner handoff unit tests passed.");

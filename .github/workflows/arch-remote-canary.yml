@@ -1,0 +1,552 @@
+name: Pizzabi Level 3 lifecycle canary
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenario:
+        description: "Lifecycle scenario"
+        required: true
+        default: baseline
+        type: choice
+        options:
+          - baseline
+          - overlap
+          - hermes-exclusion
+          - inject-workspace-failure
+          - inject-opencode-failure
+          - predecessor-failure
+          - predecessor-cancel
+          - gate-timeout
+      remaining_handoffs:
+        description: "Maximum remaining handoffs (0-2)"
+        required: true
+        default: "2"
+        type: string
+      predecessor_run_id:
+        description: "Predecessor workflow run ID; use 1 for synthetic failure scenarios"
+        required: false
+        default: ""
+        type: string
+      session_seconds:
+        description: "Session duration (60-300)"
+        required: false
+        default: "300"
+        type: string
+      early_handoff_lead_seconds:
+        description: "Early dispatch lead (30-180)"
+        required: false
+        default: "100"
+        type: string
+      handoff_gate_cap_seconds:
+        description: "Handoff gate cap (1-300)"
+        required: false
+        default: "300"
+        type: string
+      tailscale_enabled:
+        description: "Optional Tailscale connectivity (default false)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pizzabi-lifecycle-canary-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  lifecycle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      RUNNER_ID: pizzabi-canary-lifecycle
+      RUNNER_WORKFLOW_PATH: .github/workflows/arch-remote-canary.yml
+      CANARY_ARTIFACT_PREFIX: linux-remote-workspace-pizzabi-canary-lifecycle-
+      CANARY_SOURCE_REPOSITORY: imanpr33trai/pizzabi-rdp
+      CANARY_DRIVE_SCOPE: pizzabi-rdp-canary-lifecycle/runners/pizzabi-canary-lifecycle
+      PRODUCTION_DRIVE_SCOPE: pizzabi-rdp/runners/pizzabi-remote-01
+      SOURCE_REPO_TOKEN_PRESENT: ${{ secrets.SOURCE_REPO_TOKEN != '' }}
+      RUNNER_ENABLE_HERMES_EXCLUSION: ${{ inputs.scenario == 'hermes-exclusion' && 'true' || 'false' }}
+    steps:
+      # This must remain the first step: no checkout, services, secrets, or state access precede it.
+      - name: Preflight isolation before checkout
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "$GITHUB_REPOSITORY" != "im4npr33trai/pizzabi-rdp" ]] || {
+            echo "::error::Refusing to run in the production fork."; exit 1;
+          }
+          [[ "$GITHUB_REPOSITORY" == "imanpr33trai/pizzabi-rdp" ]] || {
+            echo "::error::Canary is restricted to the primary account repository."; exit 1;
+          }
+          case "$GITHUB_REF" in refs/heads/canary/*) ;; *) echo "::error::Canary requires canary/*."; exit 1 ;; esac
+          [[ "${{ inputs.remaining_handoffs }}" =~ ^[0-2]$ ]] || {
+            echo "::error::remaining_handoffs must be 0, 1, or 2."; exit 1;
+          }
+          [[ "${{ inputs.predecessor_run_id }}" =~ ^$|^[0-9]+$ ]] || {
+            echo "::error::predecessor_run_id must be empty or numeric."; exit 1;
+          }
+          [[ "$SOURCE_REPO_TOKEN_PRESENT" != "true" ]] || {
+            echo "::error::SOURCE_REPO_TOKEN must be unset."; exit 1;
+          }
+          [[ "${{ inputs.session_seconds }}" =~ ^[0-9]+$ && "${{ inputs.early_handoff_lead_seconds }}" =~ ^[0-9]+$ && "${{ inputs.handoff_gate_cap_seconds }}" =~ ^[0-9]+$ ]] || {
+            echo "::error::Timing inputs must be numeric."; exit 1;
+          }
+          PREFLIGHT_DIR="$(mktemp -d "$RUNNER_TEMP/lifecycle-preflight.XXXXXX")"
+          trap 'rm -rf "$PREFLIGHT_DIR"' EXIT
+          RAW_BASE="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "$RAW_BASE/.github/runner-persistence.arch-remote-canary.json" \
+            -o "$PREFLIGHT_DIR/config.json"
+          curl --proto '=https' --tlsv1.2 -fsSL \
+            "$RAW_BASE/tests/lifecycle/preflight.py" \
+            -o "$PREFLIGHT_DIR/preflight.py"
+          TOKEN_ARGS=()
+          [[ "$SOURCE_REPO_TOKEN_PRESENT" != "true" ]] || TOKEN_ARGS+=(--source-token-present)
+          python3 "$PREFLIGHT_DIR/preflight.py" \
+            --config "$PREFLIGHT_DIR/config.json" \
+            --repository "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" \
+            --scenario "${{ inputs.scenario }}" \
+            --remaining-handoffs "${{ inputs.remaining_handoffs }}" \
+            --predecessor-run-id "${{ inputs.predecessor_run_id }}" \
+            --current-run-id "$GITHUB_RUN_ID" \
+            --session-seconds "${{ inputs.session_seconds }}" \
+            --lead-seconds "${{ inputs.early_handoff_lead_seconds }}" \
+            --gate-cap-seconds "${{ inputs.handoff_gate_cap_seconds }}" \
+            "${TOKEN_ARGS[@]}"
+          echo "Lifecycle isolation preflight passed before checkout."
+
+      - name: Checkout lifecycle canary branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate committed lifecycle configuration
+        run: |
+          set -Eeuo pipefail
+          python3 tests/lifecycle/preflight.py \
+            --scenario "${{ inputs.scenario }}" \
+            --remaining-handoffs "${{ inputs.remaining_handoffs }}" \
+            --predecessor-run-id "${{ inputs.predecessor_run_id }}" \
+            --current-run-id "$GITHUB_RUN_ID" \
+            --session-seconds "${{ inputs.session_seconds }}" \
+            --lead-seconds "${{ inputs.early_handoff_lead_seconds }}" \
+            --gate-cap-seconds "${{ inputs.handoff_gate_cap_seconds }}" \
+            $( [[ "$SOURCE_REPO_TOKEN_PRESENT" == "true" ]] && echo --source-token-present )
+
+      - name: Install required lifecycle tools
+        run: |
+          set -Eeuo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rsync sqlite3 python3-yaml
+          docker info --format '{{.ServerVersion}}'
+          rsync --version
+          sqlite3 --version
+
+      - name: Set up Bun for lifecycle helper tests
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Connect to Tailscale (optional)
+        if: ${{ inputs.tailscale_enabled == true }}
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          set -Eeuo pipefail
+          [[ -n "$TS_AUTHKEY" ]] || { echo "::error::tailscale_enabled requires TS_AUTHKEY."; exit 1; }
+          curl -fsSL https://tailscale.com/install.sh | sh
+          sudo -E tailscale up --authkey="$TS_AUTHKEY" --hostname="pizzabi-canary-${{ github.run_id }}" --accept-routes=false
+          sudo tailscale status --json | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data.get("BackendState") == "Running", data.get("BackendState")'
+          echo "Optional Tailscale connectivity is ready."
+
+      - name: Run lifecycle handoff gate
+        id: gate
+        env:
+          SCENARIO: ${{ inputs.scenario }}
+          PREDECESSOR_RUN_ID: ${{ inputs.predecessor_run_id }}
+          HANDOFF_GATE_CAP_SECONDS: ${{ inputs.handoff_gate_cap_seconds }}
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const gate = require('./tests/lifecycle/gate.js');
+            return await gate({ github, context, core });
+
+      - name: Record gate decision
+        if: always() && steps.gate.outcome != 'skipped'
+        env:
+          PROCEED: ${{ steps.gate.outputs.proceed }}
+          REASON: ${{ steps.gate.outputs.reason }}
+          GATE_OPENED_AT: ${{ steps.gate.outputs.gate_opened_at }}
+          PREDECESSOR_SESSION_ENDED_AT: ${{ steps.gate.outputs.predecessor_session_ended_at }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/lifecycle-metrics"
+          cat > "$RUNNER_TEMP/lifecycle-metrics/gate.json" <<EOF
+          {"proceed": "$PROCEED", "reason": "$REASON", "gate_opened_at": "$GATE_OPENED_AT"}
+          EOF
+          {
+            echo "### Lifecycle handoff gate"
+            echo
+            printf -- '- Proceed: `%s`\n' "$PROCEED"
+            printf -- '- Reason: `%s`\n' "$REASON"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$PROCEED" != "true" ]]; then
+            echo "RUNNER HANDOFF NOT STARTED: $REASON. No restore, session services, or snapshot ran. Restart with a manual arch-remote-canary.yml dispatch."
+          fi
+
+      - name: Start Session Container and Restore State
+        id: restore
+        if: ${{ steps.gate.outputs.proceed == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCENARIO: ${{ inputs.scenario }}
+          PREDECESSOR_RUN_ID: ${{ inputs.predecessor_run_id }}
+          PREDECESSOR_ARTIFACT_ID: ${{ steps.gate.outputs.artifact_id }}
+          PREDECESSOR_ARTIFACT_NAME: ${{ steps.gate.outputs.artifact_name }}
+          HERMES_EXCLUSION: ${{ inputs.scenario == 'hermes-exclusion' }}
+        run: |
+          set -Eeuo pipefail
+          TARGET_ROOT="$RUNNER_TEMP/canary-live"
+          mkdir -p "$TARGET_ROOT"
+          WORKSPACE_INODE="$(stat -c '%i' "$TARGET_ROOT")"
+          printf 'inode=%s\n' "$WORKSPACE_INODE" >> "$GITHUB_OUTPUT"
+          docker rm -f pizzabi-lifecycle-canary >/dev/null 2>&1 || true
+          mkdir -p \
+            "$TARGET_ROOT/remote-workspace" "$TARGET_ROOT/remote-opencode-data" \
+            "$TARGET_ROOT/remote-opencode-config" "$TARGET_ROOT/remote-hermes-data"
+          docker run -d --name pizzabi-lifecycle-canary \
+            -v "$TARGET_ROOT/remote-workspace:/workspace" \
+            -v "$TARGET_ROOT/remote-opencode-data:/home/remote/.local/share/opencode" \
+            -v "$TARGET_ROOT/remote-opencode-config:/home/remote/.config/opencode" \
+            -v "$TARGET_ROOT/remote-hermes-data:/home/remote/.hermes" \
+            -v "$GITHUB_WORKSPACE:/repo:ro" \
+            python:3.12-slim sleep infinity
+          "$GITHUB_WORKSPACE/.github/scripts/check-mount-visibility.sh" pizzabi-lifecycle-canary \
+            "$TARGET_ROOT/remote-workspace=/workspace" \
+            "$TARGET_ROOT/remote-opencode-data=/home/remote/.local/share/opencode" \
+            "$TARGET_ROOT/remote-opencode-config=/home/remote/.config/opencode" \
+            "$TARGET_ROOT/remote-hermes-data=/home/remote/.hermes"
+          HERMES_ARGS=()
+          [[ "$HERMES_EXCLUSION" != "true" ]] || HERMES_ARGS+=(--hermes-exclusion)
+          if [[ -n "$PREDECESSOR_RUN_ID" && "$PREDECESSOR_ARTIFACT_ID" != "" ]]; then
+            RESTORE_DIR="$RUNNER_TEMP/predecessor-snapshot"
+            mkdir -p "$RESTORE_DIR"
+            ZIP_FILE="$RUNNER_TEMP/predecessor.zip"
+            curl -fsSL \
+              -H "Authorization: Bearer $GH_TOKEN" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$PREDECESSOR_ARTIFACT_ID/zip" \
+              -o "$ZIP_FILE"
+            unzip -q "$ZIP_FILE" -d "$RESTORE_DIR"
+            python3 tests/lifecycle/lifecycle_driver.py restore \
+              --snapshot "$RESTORE_DIR" --target-root "$TARGET_ROOT" \
+              --run-id "$PREDECESSOR_RUN_ID" "${HERMES_ARGS[@]}"
+            PREVIOUS_GEN="$(python3 - "$TARGET_ROOT" <<'PY'
+          import json,sys
+          from pathlib import Path
+          print(json.loads((Path(sys.argv[1])/'remote-workspace/generation.json').read_text())['generation'])
+          PY
+          )"
+            rm -f "$ZIP_FILE"
+            printf 'previous_generation=%s\n' "$PREVIOUS_GEN" >> "$GITHUB_OUTPUT"
+            printf 'restored=true\nrestore_source_run_id=%s\n' "$PREDECESSOR_RUN_ID" >> "$GITHUB_OUTPUT"
+            python3 tests/lifecycle/lifecycle_driver.py mutate \
+              --target-root "$TARGET_ROOT" --run-id "$GITHUB_RUN_ID" \
+              --expected-generation "$PREVIOUS_GEN"
+          else
+            python3 tests/lifecycle/lifecycle_driver.py prepare \
+              --target-root "$TARGET_ROOT" --run-id "$GITHUB_RUN_ID" --generation 0
+            python3 tests/lifecycle/lifecycle_driver.py mutate \
+              --target-root "$TARGET_ROOT" --run-id "$GITHUB_RUN_ID" --expected-generation 0
+          fi
+          [[ "$(stat -c '%i' "$TARGET_ROOT")" == "$WORKSPACE_INODE" ]] || {
+            echo "::error::Mount directory inode changed during restore."; exit 1;
+          }
+          mkdir -p "$RUNNER_TEMP/lifecycle-metrics"
+          printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$RUNNER_TEMP/lifecycle-metrics/restored-at"
+          echo "Session state is visible through the already-running container."
+
+      - name: Maintain Remote Linux Session
+        id: maintain
+        if: ${{ steps.gate.outputs.proceed == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          SCENARIO: ${{ inputs.scenario }}
+          REMAINING_HANDOFFS: ${{ inputs.remaining_handoffs }}
+          SESSION_SECONDS: ${{ inputs.session_seconds }}
+          EARLY_HANDOFF_LEAD_SECONDS: ${{ inputs.early_handoff_lead_seconds }}
+          HANDOFF_GATE_CAP_SECONDS: ${{ inputs.handoff_gate_cap_seconds }}
+          TAILSCALE_ENABLED: ${{ inputs.tailscale_enabled }}
+        run: |
+          set -Eeuo pipefail
+          TARGET_ROOT="$RUNNER_TEMP/canary-live"
+          mkdir -p "$RUNNER_TEMP/lifecycle-metrics"
+          SERVICES_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          WRITER_IDENTITY="$(docker exec pizzabi-lifecycle-canary stat -c '%u:%g' /workspace)"
+          WRITER_UID="${WRITER_IDENTITY%%:*}"
+          WRITER_GID="${WRITER_IDENTITY##*:}"
+          docker exec pizzabi-lifecycle-canary bash -lc \
+            "printf 'remote:x:$WRITER_UID:$WRITER_GID:remote:/home/remote:/bin/bash\\n' >> /etc/passwd"
+          docker exec pizzabi-lifecycle-canary bash -lc \
+            'cp "$(command -v sleep)" /tmp/sshd && cp "$(command -v sleep)" /tmp/tailscaled && cp "$(command -v python)" /tmp/opencode'
+          SERVICE_PIDS=()
+          WRITER_PIDS=()
+          for command in \
+            "/tmp/sshd $(( SESSION_SECONDS + 60 ))" \
+            "/tmp/tailscaled $(( SESSION_SECONDS + 60 ))"; do
+            PID="$(docker exec pizzabi-lifecycle-canary bash -lc "nohup $command >/tmp/service-$$.log 2>&1 </dev/null & echo \$!")"
+            SERVICE_PIDS+=("$PID")
+          done
+          for command in \
+            "/tmp/opencode /repo/tests/lifecycle/writer.py --text-file /workspace/session-writes.log" \
+            "/tmp/opencode /repo/tests/lifecycle/writer.py --database /home/remote/.local/share/opencode/opencode.sqlite"; do
+            PID="$(docker exec --user "$WRITER_UID:$WRITER_GID" pizzabi-lifecycle-canary bash -lc "nohup $command >/tmp/writer-$$.log 2>&1 </dev/null & echo \$!")"
+            WRITER_PIDS+=("$PID")
+          done
+          for pid in "${SERVICE_PIDS[@]}" "${WRITER_PIDS[@]}"; do
+            docker exec pizzabi-lifecycle-canary bash -lc "kill -0 '$pid' 2>/dev/null" || {
+              echo "::error::Stand-in process $pid did not start."; exit 1;
+            }
+          done
+          SERVICES_READY_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          EARLY_DISPATCHED=false
+          EARLY_DISPATCH_REASON=not_due
+          HANDOFF_DISPATCH_MARKER=""
+          START_EPOCH="$(date +%s)"
+          END_EPOCH=$((START_EPOCH + SESSION_SECONDS))
+          while [[ "$(date +%s)" -lt "$END_EPOCH" ]]; do
+            docker exec --user "$WRITER_UID:$WRITER_GID" pizzabi-lifecycle-canary \
+              bash -lc 'python -c "import json,time,pathlib; path=pathlib.Path(\"/workspace/session-heartbeat.json\"); data={\"generation\":json.loads((path.parent/\"generation.json\").read_text())[\"generation\"],\"at\":int(time.time())}; path.write_text(json.dumps(data))"'
+            REMAINING=$((END_EPOCH - $(date +%s)))
+            if [[ ("$SCENARIO" == "baseline" || "$SCENARIO" == "overlap") && "$REMAINING_HANDOFFS" -gt 0 && "$REMAINING" -le "$EARLY_HANDOFF_LEAD_SECONDS" && "$EARLY_DISPATCHED" != "true" ]]; then
+              REMAINING_INPUT=$((REMAINING_HANDOFFS - 1))
+              export RUNNER_CANARY_EXTRA_INPUTS="$(python3 -c 'import json,os; print(json.dumps({
+                "scenario": os.environ["SCENARIO"],
+                "remaining_handoffs": str(int(os.environ["REMAINING_HANDOFFS"]) - 1),
+                "session_seconds": os.environ["SESSION_SECONDS"],
+                "early_handoff_lead_seconds": os.environ["EARLY_HANDOFF_LEAD_SECONDS"],
+                "handoff_gate_cap_seconds": os.environ["HANDOFF_GATE_CAP_SECONDS"],
+                "tailscale_enabled": os.environ["TAILSCALE_ENABLED"],
+              }))')"
+              DISPATCH_JSON="$(node tests/lifecycle/dispatch.js)"
+              echo "$DISPATCH_JSON" > "$RUNNER_TEMP/lifecycle-metrics/early-dispatch.json"
+              if python3 -c 'import json,sys; assert json.load(sys.stdin).get("dispatched") is True' <<< "$DISPATCH_JSON"; then
+                EARLY_DISPATCHED=true
+                EARLY_DISPATCH_REASON=successor_prepared
+              else
+                EARLY_DISPATCH_REASON=dispatch_skipped
+              fi
+            fi
+            sleep 5
+          done
+          SESSION_ENDED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          {
+            echo "early_dispatched=$EARLY_DISPATCHED"
+            echo "early_dispatch_reason=$EARLY_DISPATCH_REASON"
+            echo "services_started_at=$SERVICES_STARTED_AT"
+            echo "services_ready_at=$SERVICES_READY_AT"
+            echo "session_ended_at=$SESSION_ENDED_AT"
+          } >> "$GITHUB_OUTPUT"
+          cat > "$RUNNER_TEMP/lifecycle-metrics/services.json" <<EOF
+          {"services_started_at": "$SERVICES_STARTED_AT", "services_ready_at": "$SERVICES_READY_AT"}
+          EOF
+          cat > "$RUNNER_TEMP/lifecycle-metrics/session.json" <<EOF
+          {"session_started_at": "$SERVICES_STARTED_AT", "session_ended_at": "$SESSION_ENDED_AT", "early_dispatched": "$EARLY_DISPATCHED"}
+          EOF
+          echo "Synthetic session completed with live writers and protected stand-ins."
+
+      - name: Verify Session Continuity
+        if: ${{ steps.gate.outputs.proceed == 'true' }}
+        run: |
+          set -Eeuo pipefail
+          TARGET_ROOT="$RUNNER_TEMP/canary-live"
+          GENERATION="$(python3 tests/lifecycle/lifecycle_driver.py verify \
+            --target-root "$TARGET_ROOT" --run-id "$GITHUB_RUN_ID" \
+            --expected-generation 1 2>/dev/null || true)"
+          if [[ -z "$GENERATION" ]]; then
+            PREVIOUS_GEN="${{ steps.restore.outputs.previous_generation }}"
+            GENERATION="$(python3 tests/lifecycle/lifecycle_driver.py verify \
+              --target-root "$TARGET_ROOT" --run-id "$GITHUB_RUN_ID" \
+              --expected-generation "$((PREVIOUS_GEN + 1))")"
+          fi
+          "$GITHUB_WORKSPACE/.github/scripts/check-mount-visibility.sh" pizzabi-lifecycle-canary \
+            "$TARGET_ROOT/remote-workspace=/workspace" \
+            "$TARGET_ROOT/remote-opencode-data=/home/remote/.local/share/opencode" \
+            "$TARGET_ROOT/remote-opencode-config=/home/remote/.config/opencode" \
+            "$TARGET_ROOT/remote-hermes-data=/home/remote/.hermes"
+          echo "Session continuity verified: $GENERATION"
+
+      - name: Quiesce Remote Writers Before Snapshot
+        if: ${{ steps.gate.outputs.proceed == 'true' }}
+        run: |
+          set -Eeuo pipefail
+          WRITER_IDENTITY="$(docker exec pizzabi-lifecycle-canary stat -c '%u:%g' /workspace)"
+          docker exec -e REMOTE_USER=remote -e QUIESCE_GRACE_SECONDS=2 \
+            -e QUIESCE_PATHS="/workspace /home/remote/.local/share/opencode /home/remote/.config/opencode /home/remote/.hermes" \
+            pizzabi-lifecycle-canary \
+            bash /repo/.github/scripts/quiesce-writers.sh
+          SSH_ALIVE="$(docker exec pizzabi-lifecycle-canary bash -lc \
+            'for status in /proc/[0-9]*/comm; do [[ "$(cat "$status")" == sshd ]] && echo alive && break; done')"
+          TAILSCALE_ALIVE="$(docker exec pizzabi-lifecycle-canary bash -lc \
+            'for status in /proc/[0-9]*/comm; do [[ "$(cat "$status")" == tailscaled ]] && echo alive && break; done')"
+          [[ -n "$SSH_ALIVE" && -n "$TAILSCALE_ALIVE" ]] || {
+            echo "::error::Quiesce signaled a protected stand-in."; exit 1;
+          }
+          echo "Writers quiesced; sshd and tailscaled remain alive."
+
+      - name: Verify Bind Mount Visibility Before Snapshot
+        if: ${{ steps.gate.outputs.proceed == 'true' }}
+        run: |
+          set -Eeuo pipefail
+          "$GITHUB_WORKSPACE/.github/scripts/check-mount-visibility.sh" pizzabi-lifecycle-canary \
+            "$RUNNER_TEMP/canary-live/remote-workspace=/workspace" \
+            "$RUNNER_TEMP/canary-live/remote-opencode-data=/home/remote/.local/share/opencode" \
+            "$RUNNER_TEMP/canary-live/remote-opencode-config=/home/remote/.config/opencode" \
+            "$RUNNER_TEMP/canary-live/remote-hermes-data=/home/remote/.hermes"
+
+      - name: Create Workspace Snapshot
+        id: snapshot
+        if: ${{ steps.gate.outputs.proceed == 'true' }}
+        env:
+          HERMES_EXCLUSION: ${{ inputs.scenario == 'hermes-exclusion' }}
+        run: |
+          set -Eeuo pipefail
+          SNAPSHOT_DIR="$RUNNER_TEMP/canary-snapshot"
+          PREVIOUS_ARGS=()
+          if [[ "${{ steps.restore.outputs.restored }}" == "true" ]]; then
+            PREVIOUS_ARGS=(--previous "$RUNNER_TEMP/predecessor-snapshot" --previous-target "$RUNNER_TEMP/canary-live")
+          fi
+          INJECT_ARGS=()
+          [[ "${{ inputs.scenario }}" != "inject-workspace-failure" ]] || INJECT_ARGS+=(--inject workspace)
+          [[ "${{ inputs.scenario }}" != "inject-opencode-failure" ]] || INJECT_ARGS+=(--inject opencode-data)
+          HERMES_ARGS=()
+          [[ "$HERMES_EXCLUSION" != "true" ]] || HERMES_ARGS+=(--hermes-exclusion)
+          RESULT="$(python3 tests/lifecycle/lifecycle_driver.py snapshot \
+            --live-root "$RUNNER_TEMP/canary-live" --output "$SNAPSHOT_DIR" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+            "${INJECT_ARGS[@]}" "${HERMES_ARGS[@]}" "${PREVIOUS_ARGS[@]}")"
+          echo "$RESULT" > "$RUNNER_TEMP/lifecycle-metrics/snapshot.json"
+          python3 - "$RESULT" >> "$GITHUB_OUTPUT" <<'PY'
+          import json,sys
+          result=json.loads(sys.argv[1])
+          print("created=true")
+          print("status="+result["status"])
+          print("successful_archives="+",".join(result["successful_archives"]))
+          print("carried_forward="+str(result["carried_forward"]).lower())
+          print("artifact_name="+result["artifact_name"])
+          PY
+          if [[ "${{ steps.restore.outputs.restored }}" == "true" ]]; then
+            python3 .github/scripts/enforce_snapshot_coverage.py \
+              --successful-file "$SNAPSHOT_DIR/successful.txt" \
+              --restored-file "$RUNNER_TEMP/canary-live-verified.txt" \
+              --manifest-dir "$RUNNER_TEMP/predecessor-snapshot" \
+              --source "workspace=$RUNNER_TEMP/canary-live/remote-workspace" \
+              --source "opencode-data=$RUNNER_TEMP/canary-live/remote-opencode-data" \
+              --source "opencode-config=$RUNNER_TEMP/canary-live/remote-opencode-config"
+          fi
+          echo "Created and audited canary snapshot: $SNAPSHOT_DIR"
+
+      - name: Upload Workspace Artifact
+        if: ${{ steps.gate.outputs.proceed == 'true' && steps.snapshot.outputs.created == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.snapshot.outputs.artifact_name }}
+          path: |
+            ${{ runner.temp }}/canary-snapshot/*.tar.gz
+            ${{ runner.temp }}/canary-snapshot/snapshot-manifest.json
+            ${{ runner.temp }}/canary-snapshot/checksums.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Start Next Remote Runner Session
+        id: successor
+        if: ${{ !cancelled() && steps.gate.outputs.proceed == 'true' && steps.maintain.outcome == 'success' && steps.snapshot.outputs.created == 'true' && steps.maintain.outputs.early_dispatched != 'true' && (inputs.scenario == 'baseline' || inputs.scenario == 'overlap') && inputs.remaining_handoffs != '0' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          SCENARIO: ${{ inputs.scenario }}
+          REMAINING_HANDOFFS: ${{ inputs.remaining_handoffs }}
+          SESSION_SECONDS: ${{ inputs.session_seconds }}
+          EARLY_HANDOFF_LEAD_SECONDS: ${{ inputs.early_handoff_lead_seconds }}
+          HANDOFF_GATE_CAP_SECONDS: ${{ inputs.handoff_gate_cap_seconds }}
+          TAILSCALE_ENABLED: ${{ inputs.tailscale_enabled }}
+        run: |
+          set -Eeuo pipefail
+          export RUNNER_CANARY_EXTRA_INPUTS="$(python3 -c 'import json,os; print(json.dumps({
+            "scenario": os.environ["SCENARIO"],
+            "remaining_handoffs": str(int(os.environ["REMAINING_HANDOFFS"]) - 1),
+            "session_seconds": os.environ["SESSION_SECONDS"],
+            "early_handoff_lead_seconds": os.environ["EARLY_HANDOFF_LEAD_SECONDS"],
+            "handoff_gate_cap_seconds": os.environ["HANDOFF_GATE_CAP_SECONDS"],
+            "tailscale_enabled": os.environ["TAILSCALE_ENABLED"],
+          }))')"
+          node tests/lifecycle/dispatch.js | tee "$RUNNER_TEMP/lifecycle-metrics/successor-dispatch.json"
+
+      - name: Record Handoff Metrics and Scenario Result
+        id: finalize
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          SCENARIO: ${{ inputs.scenario }}
+          REMAINING_HANDOFFS: ${{ inputs.remaining_handoffs }}
+          GATE_REASON: ${{ steps.gate.outputs.reason }}
+          GATE_OPENED_AT: ${{ steps.gate.outputs.gate_opened_at }}
+          PREDECESSOR_SESSION_ENDED_AT: ${{ steps.gate.outputs.predecessor_session_ended_at }}
+          SERVICES_STARTED_AT: ${{ steps.maintain.outputs.services_started_at }}
+          SERVICES_READY_AT: ${{ steps.maintain.outputs.services_ready_at }}
+          SESSION_STARTED_AT: ${{ steps.maintain.outputs.services_ready_at }}
+          SESSION_ENDED_AT: ${{ steps.maintain.outputs.session_ended_at }}
+          EARLY_DISPATCH_REASON: ${{ steps.maintain.outputs.early_dispatch_reason }}
+          SNAPSHOT_STATUS: ${{ steps.snapshot.outputs.status }}
+        run: |
+          set -Eeuo pipefail
+          python3 tests/lifecycle/record_metrics.py \
+            --scenario "$SCENARIO" \
+            --remaining-handoffs "$REMAINING_HANDOFFS" \
+            --gate-reason "$GATE_REASON" \
+            --gate-opened-at "$GATE_OPENED_AT" \
+            --predecessor-session-ended-at "$PREDECESSOR_SESSION_ENDED_AT" \
+            --services-started-at "$SERVICES_STARTED_AT" \
+            --services-ready-at "$SERVICES_READY_AT" \
+            --session-started-at "$SESSION_STARTED_AT" \
+            --session-ended-at "$SESSION_ENDED_AT" \
+            --early-dispatch-reason "$EARLY_DISPATCH_REASON" \
+            --snapshot-status "$SNAPSHOT_STATUS" \
+            --metrics-dir "$RUNNER_TEMP/lifecycle-metrics" \
+            --summary "$GITHUB_STEP_SUMMARY" \
+            --report "$RUNNER_TEMP/lifecycle-report/result.json"
+          cat "$GITHUB_STEP_SUMMARY" >> /dev/null
+          if [[ "${{ steps.gate.outputs.proceed }}" == "true" ]]; then
+            [[ -d "$RUNNER_TEMP/canary-live" ]] || { echo "::error::Gate allowed a run but state is missing."; exit 1; }
+            [[ -d "$RUNNER_TEMP/canary-snapshot" ]] || { echo "::error::Gate allowed a run but snapshot is missing."; exit 1; }
+            echo "Scenario result: PASS."
+          else
+            [[ ! -d "$RUNNER_TEMP/canary-live" ]] || { echo "::error::No-op gate unexpectedly restored state."; exit 1; }
+            [[ ! -d "$RUNNER_TEMP/canary-snapshot" ]] || { echo "::error::No-op gate unexpectedly created a snapshot."; exit 1; }
+            echo "Scenario result: PASS (safe no-op, no restore/services/snapshot)."
+          fi
+
+      - name: Cleanup Lifecycle Canary
+        if: always()
+        run: |
+          set -Eeuo pipefail
+          docker rm -f pizzabi-lifecycle-canary >/dev/null 2>&1 || true
+          sudo tailscale logout >/dev/null 2>&1 || true
+          rm -rf "$RUNNER_TEMP/canary-live" "$RUNNER_TEMP/canary-snapshot" \
+            "$RUNNER_TEMP/predecessor-snapshot" "$RUNNER_TEMP/predecessor.zip" \
+            "$RUNNER_TEMP/lifecycle-preflight."* || true
+
+      - name: Upload canary-only lifecycle report
+        if: always() && github.repository == 'imanpr33trai/pizzabi-rdp' && startsWith(github.ref, 'refs/heads/canary/')
+        uses: actions/upload-artifact@v4
+        with:
+          name: pizzabi-lifecycle-${{ inputs.scenario }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/lifecycle-report/
+            ${{ runner.temp }}/lifecycle-metrics/
+          if-no-files-found: error
+          retention-days: 1
