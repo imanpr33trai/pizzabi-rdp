@@ -35,8 +35,44 @@ async function runSynthetic(scenario) {
   });
 }
 
-(async () => {
-  const failed = await runSynthetic("predecessor-failure");
+
+async function runRealSuccessor() {
+  process.env.SCENARIO = "baseline";
+  process.env.PREDECESSOR_RUN_ID = "123";
+  process.env.RUNNER_ID = "pizzabi-canary-lifecycle";
+  process.env.GITHUB_REPOSITORY = "imanpr33trai/pizzabi-rdp";
+  process.env.GITHUB_REF = "refs/heads/canary/full-lifecycle";
+  process.env.GITHUB_RUN_ID = "900";
+  process.env.RUNNER_WORKFLOW_PATH = ".github/workflows/arch-remote-canary.yml";
+  process.env.HANDOFF_GATE_CAP_SECONDS = "1";
+  const github = { rest: { actions: {
+    listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
+    getWorkflowRun: async () => ({ data: {
+      id: 123,
+      status: "completed",
+      conclusion: "success",
+      path: ".github/workflows/arch-remote-canary.yml",
+      head_branch: "canary/full-lifecycle",
+    }}),
+    listWorkflowRunArtifacts: async () => ({ data: { artifacts: [{
+      id: 456,
+      name: "linux-remote-workspace-pizzabi-canary-lifecycle-123-1",
+      expired: false,
+    }] } }),
+    listJobsForWorkflowRun: async () => ({ data: { jobs: [] } }),
+  } } };
+  return await lifecycleGate({
+    github,
+    context: {
+      repo: { owner: "imanpr33trai", repo: "pizzabi-rdp" },
+      ref: "refs/heads/canary/full-lifecycle",
+      runId: 900,
+    },
+    core: makeCore(),
+  });
+}
+\n(async () => {
+  const realSuccessor = await runRealSuccessor();\n  assert.equal(realSuccessor.proceed, true);\n  assert.equal(realSuccessor.reason, "predecessor_snapshot_uploaded");\n\n  const failed = await runSynthetic("predecessor-failure");
   assert.equal(failed.proceed, false);
   assert.equal(failed.reason, "predecessor_failed");
 
