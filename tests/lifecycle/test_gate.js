@@ -35,7 +35,6 @@ async function runSynthetic(scenario) {
   });
 }
 
-
 async function runRealSuccessor() {
   process.env.SCENARIO = "baseline";
   process.env.PREDECESSOR_RUN_ID = "123";
@@ -71,8 +70,13 @@ async function runRealSuccessor() {
     core: makeCore(),
   });
 }
-\n(async () => {
-  const realSuccessor = await runRealSuccessor();\n  assert.equal(realSuccessor.proceed, true);\n  assert.equal(realSuccessor.reason, "predecessor_snapshot_uploaded");\n\n  const failed = await runSynthetic("predecessor-failure");
+
+(async () => {
+  const realSuccessor = await runRealSuccessor();
+  assert.equal(realSuccessor.proceed, true);
+  assert.equal(realSuccessor.reason, "predecessor_snapshot_uploaded");
+
+  const failed = await runSynthetic("predecessor-failure");
   assert.equal(failed.proceed, false);
   assert.equal(failed.reason, "predecessor_failed");
 
@@ -84,8 +88,8 @@ async function runRealSuccessor() {
   assert.equal(timeout.proceed, false);
   assert.equal(timeout.reason, "predecessor_wait_timeout");
 
-  process.stdout.write("Lifecycle synthetic gate tests passed.\n");
+  process.stdout.write("Lifecycle gate tests passed.\\n");
 })().catch((error) => {
-  process.stderr.write(String(error.stack || error) + "\n");
+  process.stderr.write(String(error.stack || error) + "\\n");
   process.exitCode = 1;
 });
