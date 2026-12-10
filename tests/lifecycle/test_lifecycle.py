@@ -114,6 +114,11 @@ class LifecycleContractTests(unittest.TestCase):
             ".github/scripts/archive_safety.py", ".github/scripts/enforce_snapshot_coverage.py",
         ], cwd=REPO, check=True)
 
+    def test_workflow_coverage_guard_uses_manifest_success_list(self):
+        content = WORKFLOW.read_text(encoding="utf-8")
+        self.assertIn('--successful-file "$SNAPSHOT_DIR/snapshot-successful-archives.txt"', content)
+        self.assertNotIn('--successful-file "$SNAPSHOT_DIR/successful.txt"', content)
+
     def test_workflow_file_default_is_backward_compatible(self):
         dispatch = (REPO / ".github/scripts/dispatch-next-runner.js").read_text(encoding="utf-8")
         handoff = (REPO / ".github/scripts/runner-handoff.js").read_text(encoding="utf-8")
