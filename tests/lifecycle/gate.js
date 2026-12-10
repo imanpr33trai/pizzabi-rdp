@@ -64,6 +64,7 @@ async function realGate({ github, context, core, scenario }) {
     context,
     core,
     predecessorRunId: predecessor,
+    runnerId: process.env.RUNNER_ID,
     waitCapSeconds: Number(process.env.HANDOFF_GATE_CAP_SECONDS),
     pollSeconds: 5,
   });
