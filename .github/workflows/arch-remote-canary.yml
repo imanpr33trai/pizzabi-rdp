@@ -3,6 +3,11 @@ name: Pizzabi Level 3 lifecycle canary
 on:
   workflow_dispatch:
     inputs:
+      continue_runner:
+        description: "Automatically dispatch the next canary runner after a successful snapshot"
+        required: false
+        default: true
+        type: boolean
       scenario:
         description: "Lifecycle scenario"
         required: true
@@ -281,6 +286,7 @@ jobs:
           EARLY_HANDOFF_LEAD_SECONDS: ${{ inputs.early_handoff_lead_seconds }}
           HANDOFF_GATE_CAP_SECONDS: ${{ inputs.handoff_gate_cap_seconds }}
           TAILSCALE_ENABLED: ${{ inputs.tailscale_enabled }}
+          CONTINUE_RUNNER: ${{ inputs.continue_runner }}
         run: |
           set -Eeuo pipefail
           TARGET_ROOT="$RUNNER_TEMP/canary-live"
@@ -322,7 +328,7 @@ jobs:
             docker exec --user "$WRITER_UID:$WRITER_GID" pizzabi-lifecycle-canary \
               bash -lc 'python -c "import json,time,pathlib; path=pathlib.Path(\"/workspace/session-heartbeat.json\"); data={\"generation\":json.loads((path.parent/\"generation.json\").read_text())[\"generation\"],\"at\":int(time.time())}; path.write_text(json.dumps(data))"'
             REMAINING=$((END_EPOCH - $(date +%s)))
-            if [[ ("$SCENARIO" == "baseline" || "$SCENARIO" == "overlap") && "$REMAINING_HANDOFFS" -gt 0 && "$REMAINING" -le "$EARLY_HANDOFF_LEAD_SECONDS" && "$EARLY_DISPATCHED" != "true" ]]; then
+            if [[ "$CONTINUE_RUNNER" == "true" && ("$SCENARIO" == "baseline" || "$SCENARIO" == "overlap") && "$REMAINING_HANDOFFS" -gt 0 && "$REMAINING" -le "$EARLY_HANDOFF_LEAD_SECONDS" && "$EARLY_DISPATCHED" != "true" ]]; then
               REMAINING_INPUT=$((REMAINING_HANDOFFS - 1))
               export RUNNER_CANARY_EXTRA_INPUTS="$(python3 -c 'import json,os; print(json.dumps({
                 "scenario": os.environ["SCENARIO"],
@@ -464,7 +470,7 @@ jobs:
 
       - name: Start Next Remote Runner Session
         id: successor
-        if: ${{ !cancelled() && steps.gate.outputs.proceed == 'true' && steps.maintain.outcome == 'success' && steps.snapshot.outputs.created == 'true' && steps.maintain.outputs.early_dispatched != 'true' && (inputs.scenario == 'baseline' || inputs.scenario == 'overlap') && inputs.remaining_handoffs != '0' }}
+        if: ${{ !cancelled() && inputs.continue_runner && steps.gate.outputs.proceed == 'true' && steps.maintain.outcome == 'success' && steps.snapshot.outputs.created == 'true' && steps.maintain.outputs.early_dispatched != 'true' && (inputs.scenario == 'baseline' || inputs.scenario == 'overlap') && inputs.remaining_handoffs != '0' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
