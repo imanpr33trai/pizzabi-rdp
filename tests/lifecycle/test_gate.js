@@ -88,8 +88,8 @@ async function runRealSuccessor() {
   assert.equal(timeout.proceed, false);
   assert.equal(timeout.reason, "predecessor_wait_timeout");
 
-  process.stdout.write("Lifecycle gate tests passed.\\n");
+  process.stdout.write("Lifecycle gate tests passed.\n");
 })().catch((error) => {
-  process.stderr.write(String(error.stack || error) + "\\n");
+  process.stderr.write(String(error.stack || error) + "\n");
   process.exitCode = 1;
 });
