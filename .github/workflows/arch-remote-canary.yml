@@ -447,7 +447,7 @@ jobs:
           PY
           if [[ "${{ steps.restore.outputs.restored }}" == "true" ]]; then
             python3 .github/scripts/enforce_snapshot_coverage.py \
-              --successful-file "$SNAPSHOT_DIR/successful.txt" \
+              --successful-file "$SNAPSHOT_DIR/snapshot-successful-archives.txt" \
               --restored-file "$RUNNER_TEMP/canary-live-verified.txt" \
               --manifest-dir "$RUNNER_TEMP/predecessor-snapshot" \
               --source "workspace=$RUNNER_TEMP/canary-live/remote-workspace" \
