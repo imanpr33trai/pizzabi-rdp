@@ -19,6 +19,63 @@ tree must be separate from `pizzabi-rdp/runners/pizzabi-remote-01`. Do not set t
 canary config on `Singh` or overwrite the production
 `.github/runner-persistence.json`.
 
+## Hermes checkout exclusion lifecycle canary (prepared, not dispatched)
+
+The branch `canary/hermes-exclusion-fix` carries a test-specific profile instead of
+the generic canary example. It is isolated from production in every identifier:
+
+- Runner ID `pizzabi-canary-exclusion-01`, display name
+  `Pizzabi Hermes exclusion canary`.
+- `restore.mode: latest`, `restore.source_repository: im4npr33trai/pizzabi-rdp`,
+  and no `github_run_id`, `github_artifact_id`, or `github_artifact_name`.
+- Drive storage is disabled. The isolated folder names
+  (`pizzabi-rdp-canary-exclusion`, `canary-exclusion-snapshots`,
+  `canary-exclusion-latest.json`) are reserved for a later approved Drive run.
+- The exclusion rule remains exactly `hermes-data:/hermes-agent`; staging, archive
+  creation, and audit share that rule, and restore preserves the prepared checkout
+  while replacing all other Hermes state.
+
+### First-run bootstrap
+
+A fresh runner ID has no artifact to restore. The canary profile sets
+`restore.allow_empty_initial: true`, which the configuration loader accepts only on
+`canary/*` branches and only with `restore.mode: latest`. The selector starts with
+an empty workspace exactly once; later runs must select the prior canary artifact.
+The bootstrap does not enable a production fallback or read production artifacts.
+
+### Hermes version pin
+
+Both installer call sites pass `--commit 1432f26bd6df5474ce36fb3c77acf4555de283c7`
+when running on a `canary/*` branch. That commit is the peeled upstream `v1.0.1`
+tag. Production branches keep `HERMES_INSTALL_COMMIT` empty and retain the
+installer's normal behavior. Each install path verifies that
+`~/.hermes/hermes-agent` HEAD matches the pin before continuing.
+
+### Owner dispatch gates
+
+Do not dispatch until the branch is reviewed and copied to the runtime fork. The
+workflow rejects the canary run unless all of the following hold:
+
+- branch is `canary/*` and the repository equals `restore.source_repository`;
+- `continue_runner=false`, empty `predecessor_run_id`;
+- overlap and early handoff are both disabled;
+- Hermes exclusion is enabled, Drive backup is disabled;
+- no pinned production run or artifact ID is configured.
+
+Use these owner commands after approval, one at a time, and wait for the first run
+to upload its artifact before starting the second:
+
+```bash
+gh workflow run arch-remote.yml --repo im4npr33trai/pizzabi-rdp \
+  --ref canary/hermes-exclusion-fix \
+  -f continue_runner=false -f maintenance_minutes=20
+```
+
+The first run logs the synthetic Hermes seed and snapshot sizes. The second run
+must log restored Hermes state (the marker's `seed_run_id` must differ), the pinned
+checkout HEAD, CLI usability, `hermes-data` in the manifest, and per-component plus
+total archive sizes. Neither run starts another runner automatically.
+
 ## Copy order to the runtime fork
 
 The primary repository `imanpr33trai/pizzabi-rdp` is the source of reviewed code and CI.

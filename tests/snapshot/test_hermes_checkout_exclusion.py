@@ -322,7 +322,7 @@ class PersistenceFeatureFlagTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def run_step(self, features):
+    def run_step(self, features, ref="refs/heads/canary/hermes-exclusion-fix"):
         (self.root / ".github" / "runner-persistence.json").write_text(
             json.dumps(persistence_config(features), indent=2) + "\n", encoding="utf-8"
         )
@@ -330,6 +330,7 @@ class PersistenceFeatureFlagTests(unittest.TestCase):
             **os.environ,
             "GITHUB_ENV": str(self.env_file),
             "GITHUB_OUTPUT": str(self.output_file),
+            "GITHUB_REF": ref,
         }
         return subprocess.run(
             ["bash", "-c", extract_step_run("Load Runner Persistence Configuration")],
@@ -417,6 +418,25 @@ class PersistenceFeatureFlagTests(unittest.TestCase):
                 enabled, False,
                 "a non-canary branch must keep the exclusion disabled",
             )
+
+    def test_empty_initial_bootstrap_is_reported_on_canary(self):
+        completed = self.run_step({"hermes_checkout_exclusion": True})
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        self.assertIn(
+            "Canary empty-initial restore allowed: true", completed.stdout
+        )
+        outputs = self.output_file.read_text(encoding="utf-8")
+        self.assertIn("allow_empty_initial=true", outputs)
+
+    def test_empty_initial_bootstrap_is_rejected_outside_canary(self):
+        completed = self.run_step(
+            {"hermes_checkout_exclusion": True}, ref="refs/heads/Singh"
+        )
+        self.assertNotEqual(completed.returncode, 0, completed.stdout)
+        self.assertIn(
+            "restore.allow_empty_initial is only supported on canary/* branches",
+            completed.stderr + completed.stdout,
+        )
 
 
 def current_branch_is_canary() -> bool | None:

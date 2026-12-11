@@ -10,6 +10,8 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
   const driveRestored = process.env.DRIVE_RESTORED === "true";
   const driveRestoreIncomplete = process.env.DRIVE_RESTORE_INCOMPLETE === "true";
   const driveRunId = Number(process.env.DRIVE_RESTORED_RUN_ID || 0);
+  const allowEmptyInitial = process.env.ALLOW_EMPTY_INITIAL === "true";
+  const targetBranch = String(process.env.TARGET_BRANCH || "");
   const currentRepository = context.repo.owner + "/" + context.repo.repo;
   const sourceRepository = process.env.SOURCE_REPOSITORY || currentRepository;
   const sourceApi = sourceRepository === currentRepository ? github : sourceGithub;
@@ -82,6 +84,14 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
   if (!["latest", "pinned", "pinned_then_latest"].includes(mode)) {
     throw new Error("Unsupported restore mode: " + mode);
   }
+  if (allowEmptyInitial) {
+    if (mode !== "latest") {
+      throw new Error("Empty-initial restore is only supported with restore mode latest.");
+    }
+    if (!targetBranch.startsWith("canary/")) {
+      throw new Error("Empty-initial restore is only supported on canary/* branches.");
+    }
+  }
   if (driveRestored && !driveRestoreIncomplete) {
     clearSelection();
     core.notice("Google Drive snapshot restored completely; no artifact restore is needed.");
@@ -95,6 +105,8 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
 
   const candidates = [];
   const seenArtifacts = new Set();
+  let listingFailure = null;
+  let sawMatchingSnapshotRun = false;
 
   async function addPinned() {
     if (!["pinned", "pinned_then_latest"].includes(mode)) return;
@@ -209,6 +221,7 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
         if (entry.name === sourceRepository && entry.name !== currentRepository) {
           throw describeSourceFailure(error);
         }
+        listingFailure = listingFailure || error;
         core.warning("Could not list workflow runs in " + entry.name + ": " + (error.message || String(error)));
         continue;
       }
@@ -231,14 +244,16 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
           if (entry.name === sourceRepository && entry.name !== currentRepository) {
             throw describeSourceFailure(error);
           }
+          listingFailure = listingFailure || error;
           core.warning("Could not list artifacts for " + entry.name + " run #" +
             run.run_number + ": " + (error.message || String(error)));
           continue;
         }
         const artifact = artifacts.data.artifacts.find(item =>
-          item.name === expectedName && item.expired !== true
+          item.name === expectedName
         );
-        if (!artifact || seenArtifacts.has(String(artifact.id))) continue;
+        if (artifact) sawMatchingSnapshotRun = true;
+        if (!artifact || artifact.expired === true || seenArtifacts.has(String(artifact.id))) continue;
         rolling.push({
           repository: entry.name, run_id: String(run.id), artifact_id: String(artifact.id),
           artifact_name: artifact.name, artifact_created_at: artifact.created_at,
@@ -267,6 +282,31 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
   if (!selected.length && driveRestored && !driveRestoreIncomplete) {
     clearSelection();
     core.notice("No artifact candidate is needed; the Drive snapshot restored completely.");
+    return;
+  }
+  if (!selected.length && allowEmptyInitial) {
+    if (listingFailure) {
+      throw new Error(
+        "Refusing the empty-initial canary bootstrap after a snapshot listing failure: " +
+          (listingFailure.message || String(listingFailure))
+      );
+    }
+    if (sawMatchingSnapshotRun) {
+      throw new Error(
+        "Refusing the empty-initial canary bootstrap: a previous successful canary run " +
+          "exists for " + runnerId + " but no usable snapshot artifact was found."
+      );
+    }
+    if (driveRestored || driveRestoreIncomplete) {
+      throw new Error(
+        "Empty-initial restore cannot follow a Drive restore; refusing to discard restored state."
+      );
+    }
+    clearSelection();
+    core.notice(
+      "No previous snapshot exists for " + runnerId +
+        "; allowing the approved canary empty-initial bootstrap."
+    );
     return;
   }
   if (!selected.length) {

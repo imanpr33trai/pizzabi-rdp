@@ -40,6 +40,10 @@ jobs:
       RUNNER_ENABLE_OVERLAP: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_OVERLAP == 'true' || 'false' }}
       RUNNER_ENABLE_EARLY_HANDOFF: ${{ (startsWith(github.ref, 'refs/heads/canary/') || vars.RUNNER_ENABLE_PRODUCTION_FEATURES == 'true') && vars.RUNNER_ENABLE_EARLY_HANDOFF == 'true' || 'false' }}
       RUNNER_STALE_SESSION_SECONDS: ${{ vars.RUNNER_STALE_SESSION_SECONDS || '25200' }}
+      # Canary-only Hermes pin. This is the peeled commit of upstream v1.0.1
+      # (verified with `git ls-remote ... 'refs/tags/v1.0.1^{}'`). Production
+      # branches keep an empty value and preserve the installer's normal path.
+      HERMES_INSTALL_COMMIT: ${{ startsWith(github.ref, 'refs/heads/canary/') && '1432f26bd6df5474ce36fb3c77acf4555de283c7' || '' }}
 
     steps:
       - name: Record Job Start Time
@@ -121,6 +125,13 @@ jobs:
           mode = str(restore.get("mode", "latest"))
           if mode not in ("pinned", "pinned_then_latest", "latest"):
               raise SystemExit("restore.mode must be pinned, pinned_then_latest, or latest")
+          allow_empty_initial = restore.get("allow_empty_initial", False)
+          if not isinstance(allow_empty_initial, bool):
+              raise SystemExit("restore.allow_empty_initial must be true or false")
+          if allow_empty_initial and mode != "latest":
+              raise SystemExit("restore.allow_empty_initial requires restore.mode=latest")
+          if allow_empty_initial and not os.environ.get("GITHUB_REF", "").startswith("refs/heads/canary/"):
+              raise SystemExit("restore.allow_empty_initial is only supported on canary/* branches")
           source_repository = str(restore.get("source_repository", ""))
           if mode == "pinned" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", source_repository):
               raise SystemExit("Pinned restore requires source_repository in owner/repo form")
@@ -151,7 +162,8 @@ jobs:
               "source_artifact_id": artifact_id,
               "source_artifact_name": artifact_name,
               "source_workflow_path": workflow_path,
-              "hermes_checkout_exclusion": str(hermes_checkout_exclusion).lower()
+              "hermes_checkout_exclusion": str(hermes_checkout_exclusion).lower(),
+              "allow_empty_initial": str(allow_empty_initial).lower()
           }
           for key, value in values.items():
               print(f"{key}={value}")
@@ -162,6 +174,38 @@ jobs:
           PY
           echo "Runner persistence profile loaded."
           echo "Hermes checkout exclusion from config: $(sed -n 's/^hermes_checkout_exclusion=//p' "$GITHUB_OUTPUT")"
+          echo "Canary empty-initial restore allowed: $(sed -n 's/^allow_empty_initial=//p' "$GITHUB_OUTPUT")"
+
+      - name: Verify Hermes Exclusion Canary Preconditions
+        if: ${{ startsWith(steps.persistence.outputs.runner_id, 'pizzabi-canary-exclusion-') }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$*"; exit 1; }
+
+          case "$GITHUB_REF" in
+            refs/heads/canary/*) ;;
+            *) fail "The Hermes exclusion canary requires a canary/* branch." ;;
+          esac
+          [ "$GITHUB_REPOSITORY" = "${{ steps.persistence.outputs.source_repository }}" ] ||
+            fail "The restore source must be the current isolated canary repository."
+          [ "${{ inputs.continue_runner }}" = "false" ] ||
+            fail "The Hermes exclusion canary must be dispatched with continue_runner=false."
+          [ -z "${{ inputs.predecessor_run_id }}" ] ||
+            fail "The Hermes exclusion canary must not use a predecessor run."
+          [ "$RUNNER_ENABLE_OVERLAP" = "false" ] ||
+            fail "Overlap must be disabled for the Hermes exclusion canary."
+          [ "$RUNNER_ENABLE_EARLY_HANDOFF" = "false" ] ||
+            fail "Early handoff must be disabled for the Hermes exclusion canary."
+          [ "${{ steps.persistence.outputs.hermes_checkout_exclusion }}" = "true" ] ||
+            fail "The Hermes checkout exclusion must be enabled."
+          [ "${{ steps.persistence.outputs.drive_backup_enabled }}" = "false" ] ||
+            fail "The Hermes exclusion canary must not use Google Drive."
+          [ -z "${{ steps.persistence.outputs.source_run_id }}" ] ||
+            fail "The Hermes exclusion canary must not pin a production run."
+          [ -z "${{ steps.persistence.outputs.source_artifact_id }}" ] ||
+            fail "The Hermes exclusion canary must not pin a production artifact."
+
+          echo "Hermes exclusion canary preconditions passed: canary-only identity, no overlap, no early handoff, no pinned production artifact, and Drive disabled."
 
       - name: Guard Runner Concurrency
         id: session_guard
@@ -331,7 +375,7 @@ jobs:
             exit 1
           fi
 
-          docker exec -i linux-remote bash -s <<'CONTAINER_SETUP'
+          docker exec -i -e HERMES_INSTALL_COMMIT linux-remote bash -s <<'CONTAINER_SETUP'
           set -Eeuo pipefail
           export DEBIAN_FRONTEND=noninteractive
 
@@ -679,15 +723,38 @@ jobs:
             echo "Herdr integrations installed; start it once from the SSH shell."
           REMOTE_SETUP
 
+          # Pass the canary-only installer pin to the unprivileged setup shell
+          # without importing the rest of the root environment.
+          printf '%s\n' "${HERMES_INSTALL_COMMIT:-}" > /run/hermes-install-commit
+          chmod 644 /run/hermes-install-commit
+
           log "Installing Hermes Agent for the remote user..."
           su - remote -s /bin/bash <<'HERMES_SETUP'
             set -Eeuo pipefail
+            HERMES_INSTALL_COMMIT="$(cat /run/hermes-install-commit 2>/dev/null || true)"
+            HERMES_INSTALL_ARGS=(--non-interactive)
+            if [ -n "$HERMES_INSTALL_COMMIT" ]; then
+              HERMES_INSTALL_ARGS+=(--commit "$HERMES_INSTALL_COMMIT")
+              echo "Hermes Agent installation is pinned to $HERMES_INSTALL_COMMIT."
+            fi
+
             export PATH="$HOME/.local/bin:$PATH"
             mkdir -p "$HOME/.hermes" "$HOME/.hermes/logs" "$HOME/.local/bin"
 
+            install_required=false
             if [ ! -x "$HOME/.local/bin/hermes" ]; then
+              install_required=true
+            elif [ -n "$HERMES_INSTALL_COMMIT" ]; then
+              current_commit="$(git -C "$HOME/.hermes/hermes-agent" rev-parse HEAD 2>/dev/null || true)"
+              if [ "$current_commit" != "$HERMES_INSTALL_COMMIT" ]; then
+                echo "Hermes checkout is at ${current_commit:-missing}; reinstalling at the canary pin."
+                install_required=true
+              fi
+            fi
+
+            if [ "$install_required" = true ]; then
               curl -fsSL https://hermes-agent.nousresearch.com/install.sh |
-                bash -s -- --non-interactive
+                bash -s -- "${HERMES_INSTALL_ARGS[@]}"
             else
               echo "Hermes Agent launcher already exists; preserving the restored installation."
             fi
@@ -695,6 +762,14 @@ jobs:
             export PATH="$HOME/.local/bin:$PATH"
             test -x "$HOME/.local/bin/hermes"
             hermes --help >/dev/null
+            if [ -n "$HERMES_INSTALL_COMMIT" ]; then
+              actual_commit="$(git -C "$HOME/.hermes/hermes-agent" rev-parse HEAD 2>/dev/null || true)"
+              if [ "$actual_commit" != "$HERMES_INSTALL_COMMIT" ]; then
+                echo "::error::Hermes checkout HEAD ${actual_commit:-unknown} does not match the canary pin $HERMES_INSTALL_COMMIT."
+                exit 1
+              fi
+              echo "Verified Hermes checkout at pinned commit $HERMES_INSTALL_COMMIT."
+            fi
             chmod 700 "$HOME/.hermes"
             [ ! -f "$HOME/.hermes/.env" ] || chmod 600 "$HOME/.hermes/.env"
             [ ! -f "$HOME/.hermes/auth.json" ] || chmod 600 "$HOME/.hermes/auth.json"
@@ -866,6 +941,7 @@ jobs:
           PREDECESSOR_ARTIFACT_ID: ${{ steps.handoff_gate.outputs.artifact_id }}
           PREDECESSOR_ARTIFACT_NAME: ${{ steps.handoff_gate.outputs.artifact_name }}
           RESTORE_MODE: ${{ steps.persistence.outputs.restore_mode }}
+          ALLOW_EMPTY_INITIAL: ${{ steps.persistence.outputs.allow_empty_initial }}
           DRIVE_RESTORED: ${{ steps.drive_restore.outputs.restored }}
           DRIVE_RESTORED_RUN_ID: ${{ steps.drive_restore.outputs.run_id }}
           DRIVE_RESTORE_INCOMPLETE: ${{ steps.drive_restore.outputs.incomplete }}
@@ -890,6 +966,62 @@ jobs:
               process.env.GITHUB_WORKSPACE + "/.github/scripts/select-previous-runner-artifact.js"
             );
             await selectPreviousRunnerArtifact({ github, context, core, sourceGithub });
+
+      - name: Verify Hermes Exclusion Canary Restore Selection
+        if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && startsWith(github.ref, 'refs/heads/canary/') && startsWith(steps.persistence.outputs.runner_id, 'pizzabi-canary-exclusion-') }}
+        env:
+          CANDIDATES: ${{ steps.previous.outputs.candidates }}
+          CANARY_RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
+          CANARY_ALLOW_EMPTY_INITIAL: ${{ steps.persistence.outputs.allow_empty_initial }}
+        run: |
+          set -euo pipefail
+          python3 - "$CANDIDATES" "$CANARY_RUNNER_ID" "$CANARY_ALLOW_EMPTY_INITIAL" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+
+          raw, runner_id, allow_empty = sys.argv[1:4]
+          candidates = json.loads(raw)
+          if not isinstance(candidates, list) or len(candidates) > 3:
+              raise SystemExit("restore selector returned an invalid candidate list")
+          if not candidates:
+              if allow_empty != "true":
+                  raise SystemExit("empty restore selection without allow_empty_initial")
+              print("Restore selection is empty by explicit canary bootstrap approval.")
+              raise SystemExit(0)
+
+          branch = os.environ["GITHUB_REF_NAME"]
+          repository = os.environ["GITHUB_REPOSITORY"]
+          forbidden = (
+              "pizzabi-remote-01",
+              "47467788256",
+              "15923029277",
+              "Pizzabi Ubuntu Remote Runner",
+          )
+          expected = re.compile(
+              r"linux-remote-workspace-" + re.escape(runner_id) + r"-[0-9]+-[0-9]+\Z"
+          )
+          for item in candidates:
+              if item.get("repository") != repository:
+                  raise SystemExit("restore candidate must come from the current isolated repository")
+              if item.get("head_branch") != branch:
+                  raise SystemExit("restore candidate must come from the canary branch")
+              if not expected.fullmatch(str(item.get("artifact_name", ""))):
+                  raise SystemExit("restore candidate artifact name does not match the canary runner")
+              text = json.dumps(item, sort_keys=True)
+              for marker in forbidden:
+                  if marker in text:
+                      raise SystemExit("restore candidate references a production identity")
+          print("Verified restore selection is isolated to the canary runner and branch:")
+          for item in candidates:
+              print(
+                  "  repository={repository} run={run_id} artifact={artifact_name}".format(
+                      **{key: item.get(key, "") for key in ("repository", "run_id", "artifact_name")}
+                  )
+              )
+          PY
+
       - name: Restore Previous Workspace (pinned then bounded fallback)
         id: restore
         if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && (steps.previous.outputs.candidates != '[]') }}
@@ -1104,7 +1236,7 @@ jobs:
           # Restored files are host-created but mounted into the running container.
           # Repair each persisted mount before starting services. The prepared
           # hermes-agent checkout stays separate from restored user state.
-          docker exec -u 0 linux-remote bash -s <<'RESTORE_OWNERSHIP'
+          docker exec -u 0 -e HERMES_INSTALL_COMMIT linux-remote bash -s <<'RESTORE_OWNERSHIP'
           set -Eeuo pipefail
           for path in \
             /workspace \
@@ -1129,22 +1261,50 @@ jobs:
           find /home/remote/.hermes -mindepth 1 -maxdepth 1 ! -name hermes-agent \
             -exec chown -R remote:remote {} +
 
+          printf '%s\n' "${HERMES_INSTALL_COMMIT:-}" > /run/hermes-install-commit
+          chmod 644 /run/hermes-install-commit
+
           su - remote -s /bin/bash <<'HERMES_POST_RESTORE'
             set -Eeuo pipefail
+            HERMES_INSTALL_COMMIT="$(cat /run/hermes-install-commit 2>/dev/null || true)"
+            HERMES_INSTALL_ARGS=(--non-interactive)
+            if [ -n "$HERMES_INSTALL_COMMIT" ]; then
+              HERMES_INSTALL_ARGS+=(--commit "$HERMES_INSTALL_COMMIT")
+            fi
+
             export PATH="$HOME/.local/bin:$PATH"
 
+            install_required=false
             if [ ! -x "$HOME/.local/bin/hermes" ] ||
                [ ! -d "$HOME/.hermes/hermes-agent/.git" ] ||
                ! "$HOME/.local/bin/hermes" --help >/dev/null 2>&1; then
+              install_required=true
+            elif [ -n "$HERMES_INSTALL_COMMIT" ]; then
+              current_commit="$(git -C "$HOME/.hermes/hermes-agent" rev-parse HEAD 2>/dev/null || true)"
+              if [ "$current_commit" != "$HERMES_INSTALL_COMMIT" ]; then
+                echo "Hermes checkout is at ${current_commit:-unknown}; reinstalling at the canary pin."
+                install_required=true
+              fi
+            fi
+
+            if [ "$install_required" = true ]; then
               echo "Hermes Agent checkout or CLI is missing/incomplete; installing after restore."
               curl -fsSL https://hermes-agent.nousresearch.com/install.sh |
-                bash -s -- --non-interactive
+                bash -s -- "${HERMES_INSTALL_ARGS[@]}"
             else
               echo "Prepared Hermes Agent checkout and CLI are intact; skipping a second install."
             fi
 
             test -x "$HOME/.local/bin/hermes"
             "$HOME/.local/bin/hermes" --help >/dev/null
+            if [ -n "$HERMES_INSTALL_COMMIT" ]; then
+              actual_commit="$(git -C "$HOME/.hermes/hermes-agent" rev-parse HEAD 2>/dev/null || true)"
+              if [ "$actual_commit" != "$HERMES_INSTALL_COMMIT" ]; then
+                echo "::error::Hermes checkout HEAD ${actual_commit:-unknown} does not match the canary pin $HERMES_INSTALL_COMMIT."
+                exit 1
+              fi
+              echo "Verified post-restore Hermes checkout at pinned commit $HERMES_INSTALL_COMMIT."
+            fi
             chmod 700 "$HOME/.hermes"
             [ ! -f "$HOME/.hermes/.env" ] || chmod 600 "$HOME/.hermes/.env"
             [ ! -f "$HOME/.hermes/auth.json" ] || chmod 600 "$HOME/.hermes/auth.json"
@@ -1188,6 +1348,80 @@ jobs:
           else
             echo "::notice::Predecessor session-end timestamp is unavailable; measure SSH readiness from run logs."
           fi
+
+      - name: Seed Synthetic Hermes Canary State
+        if: ${{ always() && steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && steps.persistence.outputs.hermes_checkout_exclusion == 'true' && startsWith(github.ref, 'refs/heads/canary/') && startsWith(steps.persistence.outputs.runner_id, 'pizzabi-canary-exclusion-') && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success') }}
+        env:
+          CANARY_RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
+          CANARY_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          docker exec -u remote -e HOME=/home/remote \
+            -e CANARY_RUNNER_ID="$CANARY_RUNNER_ID" \
+            -e CANARY_RUN_ID="$CANARY_RUN_ID" \
+            linux-remote bash -lc '
+              set -Eeuo pipefail
+              umask 077
+              mkdir -p "$HOME/.hermes/canary-fixture" "$HOME/.hermes/sessions" "$HOME/.hermes/memories"
+              if [ ! -f "$HOME/.hermes/canary-fixture/marker.json" ]; then
+                printf "{\"canary\": true, \"runner_id\": \"%s\", \"seed_run_id\": \"%s\", \"created_at\": \"%s\"}\n" \
+                  "$CANARY_RUNNER_ID" "$CANARY_RUN_ID" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+                  > "$HOME/.hermes/canary-fixture/marker.json"
+                echo "Created synthetic Hermes canary marker for seed run $CANARY_RUN_ID."
+              else
+                echo "Synthetic Hermes canary marker already exists; preserving restored state."
+              fi
+              if [ ! -f "$HOME/.hermes/sessions/canary-session.json" ]; then
+                printf "{\"canary\": true, \"runner_id\": \"%s\"}\n" "$CANARY_RUNNER_ID" \
+                  > "$HOME/.hermes/sessions/canary-session.json"
+              fi
+              if [ ! -f "$HOME/.hermes/memories/canary-memory.md" ]; then
+                printf "# Synthetic Hermes canary memory for %s\n" "$CANARY_RUNNER_ID" \
+                  > "$HOME/.hermes/memories/canary-memory.md"
+              fi
+            '
+          echo "Synthetic Hermes canary state is present outside the installer checkout."
+
+      - name: Verify Hermes Exclusion Canary State
+        if: ${{ always() && steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' && steps.persistence.outputs.hermes_checkout_exclusion == 'true' && startsWith(github.ref, 'refs/heads/canary/') && startsWith(steps.persistence.outputs.runner_id, 'pizzabi-canary-exclusion-') && (steps.previous.outputs.artifact_id == '' || steps.restore.outcome == 'success') }}
+        env:
+          CANARY_RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
+          CANARY_RUN_ID: ${{ github.run_id }}
+          CANARY_RESTORE_SELECTED: ${{ steps.previous.outputs.candidates != '[]' }}
+        run: |
+          set -euo pipefail
+          docker exec -u remote -e HOME=/home/remote \
+            -e CANARY_RUNNER_ID="$CANARY_RUNNER_ID" \
+            -e CANARY_RUN_ID="$CANARY_RUN_ID" \
+            -e CANARY_RESTORE_SELECTED="$CANARY_RESTORE_SELECTED" \
+            -e HERMES_INSTALL_COMMIT="$HERMES_INSTALL_COMMIT" \
+            linux-remote bash -lc '
+              set -Eeuo pipefail
+              test -x "$HOME/.local/bin/hermes"
+              "$HOME/.local/bin/hermes" --help >/dev/null
+              test -d "$HOME/.hermes/hermes-agent/.git"
+              actual="$(git -C "$HOME/.hermes/hermes-agent" rev-parse HEAD)"
+              test "$actual" = "$HERMES_INSTALL_COMMIT"
+              echo "Prepared Hermes checkout is usable at pinned commit $actual."
+
+              marker="$HOME/.hermes/canary-fixture/marker.json"
+              test -f "$marker"
+              grep -Fq "\"runner_id\": \"$CANARY_RUNNER_ID\"" "$marker"
+              seed_run_id="$(sed -n "s/.*\"seed_run_id\": \"\([^\"]*\)\".*/\1/p" "$marker")"
+              test -n "$seed_run_id"
+              if [ "$seed_run_id" = "$CANARY_RUN_ID" ]; then
+                if [ "$CANARY_RESTORE_SELECTED" = "true" ]; then
+                  echo "::error::A snapshot was selected but the synthetic marker was recreated; Hermes state did not restore."
+                  exit 1
+                fi
+                echo "Hermes user state was seeded during this first canary run."
+              else
+                echo "Hermes user state was restored from canary seed run $seed_run_id."
+              fi
+              test -f "$HOME/.hermes/sessions/canary-session.json"
+              test -f "$HOME/.hermes/memories/canary-memory.md"
+              echo "Hermes state files are present outside the excluded checkout."
+            '
 
       - name: Run Additional Terminal Utilities
         if: ${{ steps.session_guard.outputs.allowed == 'true' && steps.handoff_gate.outputs.proceed == 'true' && steps.mount_check_after_restore.outcome == 'success' }}
@@ -2139,6 +2373,46 @@ jobs:
           retention-days: 30
           compression-level: 0
 
+      - name: Report Hermes Exclusion Canary Snapshot
+        if: ${{ always() && steps.snapshot.outputs.created == 'true' && steps.persistence.outputs.hermes_checkout_exclusion == 'true' && startsWith(github.ref, 'refs/heads/canary/') && startsWith(steps.persistence.outputs.runner_id, 'pizzabi-canary-exclusion-') }}
+        env:
+          CANARY_RUNNER_ID: ${{ steps.persistence.outputs.runner_id }}
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/snapshot-manifest.json" "$CANARY_RUNNER_ID" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          manifest_path = Path(sys.argv[1])
+          runner_id = sys.argv[2]
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          if manifest.get("runner_id") != runner_id:
+              raise SystemExit("snapshot manifest runner_id is not the canary runner")
+          if not str(manifest.get("ref", "")).startswith("refs/heads/canary/"):
+              raise SystemExit("snapshot manifest ref is not a canary branch")
+          successful = manifest.get("successful_archives", [])
+          if "hermes-data" not in successful:
+              raise SystemExit("snapshot manifest is missing the hermes-data component")
+          text = manifest_path.read_text(encoding="utf-8")
+          for marker in ("pizzabi-remote-01", "15923029277", "Pizzabi Ubuntu Remote Runner"):
+              if marker in text:
+                  raise SystemExit("snapshot manifest references a production identity")
+          print(
+              "Canary snapshot manifest: runner={} ref={} run={} successful={}".format(
+                  manifest.get("runner_id"), manifest.get("ref"),
+                  manifest.get("run_id"), ",".join(successful),
+              )
+          )
+          PY
+          echo "::group::Hermes exclusion canary archive sizes"
+          du -h "$RUNNER_TEMP/snapshot-manifest.json" "$RUNNER_TEMP/checksums.sha256"
+          for archive in "$RUNNER_TEMP"/*.tar.gz; do
+            [ -e "$archive" ] || continue
+            printf '%s  %s\n' "$(du -h "$archive" | cut -f1)" "$(basename "$archive")"
+          done
+          printf 'total  %s\n' "$(du -ch "$RUNNER_TEMP"/*.tar.gz | tail -n 1 | cut -f1)"
+          echo "::endgroup::"
 
       - name: Cleanup Ubuntu Container
         if: always()

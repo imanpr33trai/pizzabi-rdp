@@ -35,8 +35,9 @@ The suite covers Drive and artifact sources, carry-forward generations,
 checksum and archive-path rejection, legacy-manifest restore and carry-forward,
 absolute and relative symlink preservation, symlink-parent traversal, hardlink
 and special-file rejection, malformed current manifests, manifest/checksum
-publication, round-trip restore, and avoiding replacement of components
-already restored from the matching Drive snapshot.
+publication, round-trip restore, avoiding replacement of components
+already restored from the matching Drive snapshot, and the isolated canary
+profile, Hermes pin, and empty-initial bootstrap gates.
 
 Optional repository variables:
 

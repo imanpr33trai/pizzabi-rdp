@@ -147,6 +147,7 @@ function setEnvironment({
   driveRestored = "false",
   driveRestoreIncomplete = "false",
   driveRestoredRunId = "",
+  allowEmptyInitial = "false",
   predecessorRunId = "",
   predecessorArtifactId = "",
   predecessorArtifactName = "",
@@ -164,6 +165,7 @@ function setEnvironment({
   process.env.DRIVE_RESTORED = driveRestored;
   process.env.DRIVE_RESTORE_INCOMPLETE = driveRestoreIncomplete;
   process.env.DRIVE_RESTORED_RUN_ID = driveRestoredRunId;
+  process.env.ALLOW_EMPTY_INITIAL = allowEmptyInitial;
   process.env.PREDECESSOR_RUN_ID = predecessorRunId;
   process.env.PREDECESSOR_ARTIFACT_ID = predecessorArtifactId;
   process.env.PREDECESSOR_ARTIFACT_NAME = predecessorArtifactName;
@@ -181,6 +183,7 @@ async function runSelector({
   driveRestored = "false",
   driveRestoreIncomplete = "false",
   driveRestoredRunId = "",
+  allowEmptyInitial = "false",
   predecessorRunId = "",
   predecessorArtifactId = "",
   predecessorArtifactName = "",
@@ -195,6 +198,7 @@ async function runSelector({
     driveRestored,
     driveRestoreIncomplete,
     driveRestoredRunId,
+    allowEmptyInitial,
     predecessorRunId,
     predecessorArtifactId,
     predecessorArtifactName,
@@ -546,6 +550,148 @@ function expectError(result, pattern) {
       result.candidates.slice(1).map((item) => item.run_id),
       ["125", "120"]
     );
+  }
+
+  {
+    // A canary run with an explicitly approved empty-initial bootstrap may
+    // start with no snapshot. Selection must stay empty instead of throwing.
+    const result = await runSelector({
+      world: makeWorld({ currentRuns: [], sourceRuns: [] }),
+      allowEmptyInitial: "true",
+      targetBranch: "canary/hermes-exclusion-fix",
+    });
+    expectNoError(result);
+    assert.deepEqual(result.candidates, []);
+    assert.equal(result.outputs.artifact_id, "");
+    assert.ok(
+      result.notices.some((message) => message.includes("empty-initial bootstrap")),
+      "the empty-initial bootstrap must be reported"
+    );
+  }
+
+  {
+    // Empty-initial bootstrap is never honored outside canary branches.
+    const result = await runSelector({
+      world: makeWorld({ currentRuns: [], sourceRuns: [] }),
+      allowEmptyInitial: "true",
+      targetBranch: "Singh",
+    });
+    expectError(result, /only supported on canary/);
+  }
+
+  {
+    // Empty-initial bootstrap cannot be combined with pinned restore modes.
+    const result = await runSelector({
+      world: makeWorld({ currentRuns: [], sourceRuns: [] }),
+      mode: "pinned",
+      allowEmptyInitial: "true",
+      targetBranch: "canary/hermes-exclusion-fix",
+    });
+    expectError(result, /restore mode latest/);
+  }
+
+  {
+    // A source permission failure must still fail closed even when the
+    // empty-initial bootstrap is approved.
+    const world = makeWorld({
+      currentRuns: [],
+      sourceRuns: [],
+      sourceFailures: { listWorkflowRuns: httpError(403, "Resource not accessible") },
+    });
+    const result = await runSelector({
+      world,
+      allowEmptyInitial: "true",
+      targetBranch: "canary/hermes-exclusion-fix",
+    });
+    expectError(result, /configured source repository/);
+  }
+
+  {
+    // A transient listing failure must not be treated as "no previous
+    // snapshot". The bootstrap is only valid when the history is readable.
+    const world = makeWorld({
+      currentRuns: [],
+      sourceRuns: [],
+      currentFailures: { listWorkflowRuns: httpError(500, "Server Error") },
+    });
+    const result = await runSelector({
+      world,
+      allowEmptyInitial: "true",
+      targetBranch: "canary/hermes-exclusion-fix",
+    });
+    expectError(result, /listing failure/);
+  }
+
+  {
+    // A previous successful canary snapshot that expired is not a fresh
+    // install; fail closed instead of silently starting empty.
+    const branch = "canary/hermes-exclusion-fix";
+    const world = makeWorld({
+      currentRuns: [130].map((id) => makeRun({ id, branch })),
+      sourceRuns: [],
+      currentArtifacts: {
+        130: [makeArtifact({ id: 1300, runId: 130, expired: true })],
+      },
+    });
+    const result = await runSelector({
+      world,
+      allowEmptyInitial: "true",
+      targetBranch: branch,
+    });
+    expectError(result, /previous successful canary run/);
+  }
+
+  {
+    // A different runner's artifacts on the same canary branch do not block
+    // the first bootstrap for this isolated runner ID.
+    const branch = "canary/hermes-exclusion-fix";
+    const world = makeWorld({
+      currentRuns: [130].map((id) => makeRun({ id, branch })),
+      sourceRuns: [],
+      currentArtifacts: {
+        130: [makeArtifact({
+          id: 1300,
+          runId: 130,
+          name: "linux-remote-workspace-other-runner-130-1",
+        })],
+      },
+    });
+    const result = await runSelector({
+      world,
+      allowEmptyInitial: "true",
+      targetBranch: branch,
+    });
+    expectNoError(result);
+    assert.deepEqual(result.candidates, []);
+  }
+
+  {
+    // An incomplete Drive restore must not be discarded by an empty start.
+    const result = await runSelector({
+      world: makeWorld({ currentRuns: [], sourceRuns: [] }),
+      allowEmptyInitial: "true",
+      targetBranch: "canary/hermes-exclusion-fix",
+      driveRestored: "true",
+      driveRestoreIncomplete: "true",
+    });
+    expectError(result, /Drive restore/);
+  }
+
+  {
+    // The bootstrap flag must not disturb normal selection once a canary
+    // snapshot exists.
+    const branch = "canary/hermes-exclusion-fix";
+    const world = makeWorld({
+      currentRuns: [130].map((id) => makeRun({ id, branch })),
+      sourceRuns: [],
+    });
+    const result = await runSelector({
+      world,
+      allowEmptyInitial: "true",
+      targetBranch: branch,
+    });
+    expectNoError(result);
+    assert.deepEqual(result.candidates.map((item) => item.run_id), ["130"]);
   }
 
   process.stdout.write("Artifact selector regression tests passed.\n");
