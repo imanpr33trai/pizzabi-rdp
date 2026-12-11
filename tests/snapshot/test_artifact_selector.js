@@ -553,6 +553,32 @@ function expectError(result, pattern) {
   }
 
   {
+    // A failed predecessor artifact must not bypass the successful-run
+    // requirement applied to rolling and pinned restore candidates.
+    const world = makeWorld({
+      currentRuns: [
+        makeRun({ id: 130, conclusion: "failure" }),
+        makeRun({ id: 120 }),
+        makeRun({ id: 110 }),
+      ],
+      sourceRuns: [],
+    });
+    const result = await runSelector({
+      world,
+      sourceRepository: CURRENT_REPOSITORY,
+      predecessorRunId: "130",
+      predecessorArtifactId: "1300",
+      predecessorArtifactName: "linux-remote-workspace-" + RUNNER_ID + "-130-1",
+    });
+    expectNoError(result);
+    assert.deepEqual(result.candidates.map((item) => item.run_id), ["120", "110"]);
+    assert.ok(
+      result.warnings.some((message) => message.includes("successful completed run")),
+      "an unsuccessful predecessor must be rejected with a warning"
+    );
+  }
+
+  {
     // The Hermes exclusion canary is same-repository only. Its unique runner
     // ID, canary branch, and primary repository select a primary artifact
     // without ever calling the secondary client.
