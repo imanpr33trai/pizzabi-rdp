@@ -21,7 +21,8 @@ SELECTOR = ROOT / ".github/scripts/select-previous-runner-artifact.js"
 
 CANARY_RUNNER_ID = "pizzabi-canary-exclusion-01"
 CANARY_DISPLAY_NAME = "Pizzabi Hermes exclusion canary"
-CANARY_SOURCE_REPOSITORY = "im4npr33trai/pizzabi-rdp"
+CANARY_SOURCE_REPOSITORY = "imanpr33trai/pizzabi-rdp"
+SECONDARY_REPOSITORY = "im4npr33trai/pizzabi-rdp"
 HERMES_PIN = "1432f26bd6df5474ce36fb3c77acf4555de283c7"
 PRODUCTION_MARKERS = (
     "pizzabi-remote-01",
@@ -98,6 +99,7 @@ class CanaryProfileTests(unittest.TestCase):
         self.assertEqual(restore["mode"], "latest")
         self.assertIs(restore["allow_empty_initial"], True)
         self.assertEqual(restore["source_repository"], CANARY_SOURCE_REPOSITORY)
+        self.assertNotEqual(restore["source_repository"], SECONDARY_REPOSITORY)
         self.assertEqual(
             restore["workflow_path"], ".github/workflows/arch-remote.yml"
         )
@@ -184,6 +186,7 @@ class CanaryWorkflowTests(unittest.TestCase):
         self.assertIn("ALLOW_EMPTY_INITIAL", step)
         for marker in PRODUCTION_MARKERS:
             self.assertIn(marker, step)
+        self.assertIn(SECONDARY_REPOSITORY, step)
         self.assertIn("linux-remote-workspace-", step)
         self.assertIn("GITHUB_REF_NAME", step)
         self.assertIn("GITHUB_REPOSITORY", step)
@@ -202,6 +205,7 @@ class CanaryWorkflowTests(unittest.TestCase):
         self.assertIn(HERMES_PIN in self.workflow and "HERMES_INSTALL_COMMIT", verify)
         self.assertIn("seed_run_id", verify)
         self.assertIn("CANARY_RESTORE_SELECTED", verify)
+        self.assertIn("du -sh --exclude=hermes-agent", verify)
 
     def test_snapshot_evidence_reports_sizes_and_requires_hermes_data(self):
         step = extract_step("Report Hermes Exclusion Canary Snapshot")

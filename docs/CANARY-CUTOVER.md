@@ -26,8 +26,10 @@ the generic canary example. It is isolated from production in every identifier:
 
 - Runner ID `pizzabi-canary-exclusion-01`, display name
   `Pizzabi Hermes exclusion canary`.
-- `restore.mode: latest`, `restore.source_repository: im4npr33trai/pizzabi-rdp`,
-  and no `github_run_id`, `github_artifact_id`, or `github_artifact_name`.
+- `restore.mode: latest`, `restore.source_repository: imanpr33trai/pizzabi-rdp`,
+  and no `github_run_id`, `github_artifact_id`, or `github_artifact_name`. Artifact
+  upload, discovery, selection, and both lifecycle runs stay in the primary
+  repository; the secondary repository is neither queried nor required.
 - Drive storage is disabled. The isolated folder names
   (`pizzabi-rdp-canary-exclusion`, `canary-exclusion-snapshots`,
   `canary-exclusion-latest.json`) are reserved for a later approved Drive run.
@@ -53,8 +55,8 @@ installer's normal behavior. Each install path verifies that
 
 ### Owner dispatch gates
 
-Do not dispatch until the branch is reviewed and copied to the runtime fork. The
-workflow rejects the canary run unless all of the following hold:
+Do not dispatch until the branch is reviewed and pushed to the primary repository.
+The workflow rejects the canary run unless all of the following hold:
 
 - branch is `canary/*` and the repository equals `restore.source_repository`;
 - `continue_runner=false`, empty `predecessor_run_id`;
@@ -66,7 +68,7 @@ Use these owner commands after approval, one at a time, and wait for the first r
 to upload its artifact before starting the second:
 
 ```bash
-gh workflow run arch-remote.yml --repo im4npr33trai/pizzabi-rdp \
+gh workflow run arch-remote.yml --repo imanpr33trai/pizzabi-rdp \
   --ref canary/hermes-exclusion-fix \
   -f continue_runner=false -f maintenance_minutes=20
 ```

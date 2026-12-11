@@ -998,6 +998,7 @@ jobs:
               "47467788256",
               "15923029277",
               "Pizzabi Ubuntu Remote Runner",
+              "im4npr33trai/pizzabi-rdp",
           )
           expected = re.compile(
               r"linux-remote-workspace-" + re.escape(runner_id) + r"-[0-9]+-[0-9]+\Z"
@@ -1421,6 +1422,10 @@ jobs:
               test -f "$HOME/.hermes/sessions/canary-session.json"
               test -f "$HOME/.hermes/memories/canary-memory.md"
               echo "Hermes state files are present outside the excluded checkout."
+              echo "Hermes source sizes before snapshot exclusion:"
+              du -sh "$HOME/.hermes" "$HOME/.hermes/hermes-agent"
+              echo "Hermes state source size with the root checkout excluded:"
+              du -sh --exclude=hermes-agent "$HOME/.hermes"
             '
 
       - name: Run Additional Terminal Utilities

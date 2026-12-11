@@ -553,6 +553,42 @@ function expectError(result, pattern) {
   }
 
   {
+    // The Hermes exclusion canary is same-repository only. Its unique runner
+    // ID, canary branch, and primary repository select a primary artifact
+    // without ever calling the secondary client.
+    const branch = "canary/hermes-exclusion-fix";
+    const canaryRunner = "pizzabi-canary-exclusion-01";
+    const world = makeWorld({
+      currentRuns: [130, 120].map((id) => makeRun({ id, branch })),
+      currentArtifacts: {
+        130: [makeArtifact({
+          id: 1300,
+          runId: 130,
+          name: "linux-remote-workspace-" + canaryRunner + "-130-1",
+        })],
+        120: [makeArtifact({
+          id: 1200,
+          runId: 120,
+          name: "linux-remote-workspace-" + canaryRunner + "-120-1",
+        })],
+      },
+    });
+    const result = await runSelector({
+      world,
+      sourceRepository: CURRENT_REPOSITORY,
+      runnerId: canaryRunner,
+      targetBranch: branch,
+    });
+    expectNoError(result);
+    assert.deepEqual(result.candidates.map((item) => item.run_id), ["130", "120"]);
+    assert.ok(result.candidates.every((item) => item.repository === CURRENT_REPOSITORY));
+    assert.equal(world.sourceApi.calls.length, 0);
+    const listing = world.currentApi.calls.find(([method]) => method === "listWorkflowRuns");
+    assert.equal(listing[1].owner, "imanpr33trai");
+    assert.equal(listing[1].branch, branch);
+  }
+
+  {
     // A canary run with an explicitly approved empty-initial bootstrap may
     // start with no snapshot. Selection must stay empty instead of throwing.
     const result = await runSelector({

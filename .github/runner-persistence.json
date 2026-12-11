@@ -9,7 +9,7 @@
   },
   "restore": {
     "mode": "latest",
-    "source_repository": "im4npr33trai/pizzabi-rdp",
+    "source_repository": "imanpr33trai/pizzabi-rdp",
     "workflow_path": ".github/workflows/arch-remote.yml",
     "allow_empty_initial": true
   },
