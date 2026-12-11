@@ -157,11 +157,11 @@ jobs:
               print(f"{key}={value}")
           with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_file:
               env_file.write(
-                  f"RUNNER_ENABLE_HERMES_EXCLUSION={str(hermes_checkout_exclusion).lower()}\\n"
+                  f"RUNNER_ENABLE_HERMES_EXCLUSION={str(hermes_checkout_exclusion).lower()}\n"
               )
           PY
           echo "Runner persistence profile loaded."
-          echo "Hermes checkout exclusion from config: $(sed -n 's/^hermes_checkout_exclusion=//p' \"$GITHUB_OUTPUT\")"
+          echo "Hermes checkout exclusion from config: $(sed -n 's/^hermes_checkout_exclusion=//p' "$GITHUB_OUTPUT")"
 
       - name: Guard Runner Concurrency
         id: session_guard
@@ -1741,7 +1741,7 @@ jobs:
 
           if [ -d "$HERMES_AGENT/.git" ]; then
             echo "Hermes installer checkout top-level entries:"
-            find "$HERMES_AGENT" -mindepth 1 -maxdepth 1 -printf '%f\\n' | sort
+            find "$HERMES_AGENT" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort
             echo "Hermes installer checkout revision: $(git -C "$HERMES_AGENT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
             echo "Hermes installer checkout worktree status entries: $(git -C "$HERMES_AGENT" status --porcelain --untracked-files=all 2>/dev/null | wc -l | tr -d ' ')"
             for entry in .git .venv venv env node_modules __pycache__ .pytest_cache .mypy_cache .ruff_cache .cache; do

@@ -37,10 +37,12 @@ The runtime fork `im4npr33trai/pizzabi-rdp` is the repository that actually exec
 4. Run `snapshot-tests.yml` on the canary branch. Then have the owner manually dispatch
    a canary chain. Repository variables can opt in
    `RUNNER_ENABLE_OVERLAP=true` and `RUNNER_ENABLE_EARLY_HANDOFF=true`; those flags
-   are honored only on `canary/*` branches. Keep
-   `RUNNER_ENABLE_HERMES_EXCLUSION=false` until an owner-reviewed Hermes inventory
-   proves credentials, sessions, memories, skills, hooks and logs are outside
-   `~/.hermes/hermes-agent`.
+   are honored only on `canary/*` branches. The Hermes checkout exclusion is read from
+   the persistence profile instead of a repository variable. The canary profile enables
+   it with `features.hermes_checkout_exclusion: true`; the production profile leaves the
+   key absent, so the exclusion stays disabled there. Before enabling it, an
+   owner-reviewed Hermes inventory must prove credentials, sessions, memories,
+   skills, hooks and logs are outside `~/.hermes/hermes-agent`.
 5. Populate only synthetic canary state (for example a marker file under
    `/workspace/.canary-fixture/` and a dedicated SQLite WAL fixture under the canary
    OpenCode data directory). Inspect the canary artifact manifest, checksums, component

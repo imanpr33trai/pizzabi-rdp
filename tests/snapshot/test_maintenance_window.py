@@ -148,7 +148,6 @@ class MaintenanceWindowTests(unittest.TestCase):
         for name in (
             "RUNNER_ENABLE_OVERLAP",
             "RUNNER_ENABLE_EARLY_HANDOFF",
-            "RUNNER_ENABLE_HERMES_EXCLUSION",
         ):
             self.assertIn(
                 name + ": ${{ (startsWith(github.ref, 'refs/heads/canary/') || "
@@ -156,6 +155,14 @@ class MaintenanceWindowTests(unittest.TestCase):
                 " == 'true' || 'false' }}",
                 workflow,
             )
+        # The Hermes exclusion no longer comes from a repository variable. It is
+        # read from the persistence profile and defaults to disabled when the
+        # feature key is absent.
+        self.assertNotIn("vars.RUNNER_ENABLE_HERMES_EXCLUSION", workflow)
+        self.assertIn(
+            'hermes_checkout_exclusion = features.get("hermes_checkout_exclusion", False)',
+            workflow,
+        )
 
     def test_successor_dispatch_still_requires_continue_runner(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")

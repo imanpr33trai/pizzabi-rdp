@@ -4,6 +4,9 @@
     "id": "pizzabi-canary-01",
     "display_name": "Pizzabi isolated persistence canary"
   },
+  "features": {
+    "hermes_checkout_exclusion": true
+  },
   "restore": {
     "mode": "latest",
     "source_repository": "im4npr33trai/pizzabi-rdp",

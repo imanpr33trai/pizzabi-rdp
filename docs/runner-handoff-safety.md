@@ -44,15 +44,21 @@ The experimental behaviours are opt-in and default to off:
 
 - `RUNNER_ENABLE_OVERLAP=false`
 - `RUNNER_ENABLE_EARLY_HANDOFF=false`
-- `RUNNER_ENABLE_HERMES_EXCLUSION=false`
 - `RUNNER_ENABLE_PRODUCTION_FEATURES=false` (additional production scope gate)
 
-The three feature variables are honored on `canary/*` branches. On every other branch,
+The two feature variables are honored on `canary/*` branches. On every other branch,
 they remain disabled unless the owner separately enables
 `RUNNER_ENABLE_PRODUCTION_FEATURES=true`. This prevents setting repository variables
 for a canary from changing the production runner on the runtime fork.
 
-With all four variables unset, the workflow keeps the original global concurrency group,
+The Hermes checkout exclusion is configuration-driven rather than variable-driven. The
+persistence profile may set `features.hermes_checkout_exclusion` to `true`; the key is
+absent from the production profile, so the exclusion stays disabled there. When the key
+is missing the workflow exports `RUNNER_ENABLE_HERMES_EXCLUSION=false`; when the key is
+present but not a boolean the run fails before the container starts. Only the root-level
+`hermes-agent` checkout is excluded, and only for the `hermes-data` component.
+
+With all feature switches off, the workflow keeps the original global concurrency group,
 uses the original sequential post-artifact dispatch, and snapshots/restores the full Hermes
 home including legacy `hermes-agent` content. In-place restore and snapshot integrity
 checks remain active because they are data-safety fixes, not optional features.

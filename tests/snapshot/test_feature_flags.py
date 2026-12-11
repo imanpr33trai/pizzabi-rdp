@@ -11,13 +11,28 @@ EXCLUSIONS = ROOT / ".github/scripts/snapshot-exclusions.txt"
 class FeatureFlagTests(unittest.TestCase):
     def test_experimental_flags_default_off_and_are_canary_scoped(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
-        for name in ("RUNNER_ENABLE_OVERLAP", "RUNNER_ENABLE_EARLY_HANDOFF",
-                     "RUNNER_ENABLE_HERMES_EXCLUSION"):
+        for name in ("RUNNER_ENABLE_OVERLAP", "RUNNER_ENABLE_EARLY_HANDOFF"):
             self.assertIn(name, workflow)
             self.assertIn("vars." + name + " == 'true'", workflow)
             self.assertIn("|| 'false' }}", workflow)
         self.assertIn("RUNNER_ENABLE_PRODUCTION_FEATURES == 'true'", workflow)
         self.assertIn("startsWith(github.ref, 'refs/heads/canary/')", workflow)
+
+    def test_hermes_exclusion_flag_is_read_from_the_persistence_config(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        # The Hermes exclusion is configuration-driven, not repository-variable
+        # driven. It must stay absent from the job-level flag expressions and
+        # default to disabled when the config omits it.
+        self.assertIn("RUNNER_ENABLE_HERMES_EXCLUSION", workflow)
+        self.assertNotIn("vars.RUNNER_ENABLE_HERMES_EXCLUSION", workflow)
+        self.assertIn(
+            'hermes_checkout_exclusion = features.get("hermes_checkout_exclusion", False)',
+            workflow,
+        )
+        self.assertIn(
+            'f"RUNNER_ENABLE_HERMES_EXCLUSION={str(hermes_checkout_exclusion).lower()}\\n"',
+            workflow,
+        )
 
     def test_default_path_keeps_global_queue_and_sequential_dispatch(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
