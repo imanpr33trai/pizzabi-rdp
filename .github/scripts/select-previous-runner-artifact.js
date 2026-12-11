@@ -166,8 +166,10 @@ module.exports = async function selectPreviousRunnerArtifacts({ github, context,
         predecessorRunId + "-" + attempt;
       if (run.path !== workflowPath ||
           run.head_branch !== process.env.TARGET_BRANCH ||
+          run.status !== "completed" ||
+          run.conclusion !== "success" ||
           predecessorArtifactName !== expectedName) {
-        core.warning("Predecessor artifact metadata does not match this runner workflow/branch.");
+        core.warning("Predecessor artifact metadata does not match this runner workflow/branch or is not a successful completed run.");
         return;
       }
       const artifactResponse = await github.rest.actions.listWorkflowRunArtifacts({
