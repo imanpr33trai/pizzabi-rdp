@@ -733,6 +733,10 @@ jobs:
           }
           EOF
           (cd "$OUT" && sha256sum workspace.tar.gz projects.tar.gz omx-home-data.tar.gz omx-runs-data.tar.gz opencode-data.tar.gz opencode-config.tar.gz claude-data.tar.gz claude-json.tar.gz codex-data.tar.gz shell-state.tar.gz herdr-config.tar.gz herdr-worktrees.tar.gz cargo-home.tar.gz snapshot-manifest.json > checksums.sha256)
+          # Codex app-server leaves transient runtime sockets under /tmp that surface
+          # as absolute symlinks in codex-data. Strip them (and rewrite the checksum)
+          # before verification, matching publish-runner-state.yml.
+          python3 docker/ubuntu-remote/state-image/state_bundle.py sanitize-codex-runtime-socket --directory "$OUT"
           python3 docker/ubuntu-remote/state-image/state_bundle.py verify-source --directory "$OUT" --runner-id "$RUNNER_ID" --run-id "$GITHUB_RUN_ID" --artifact-name "$ARTIFACT_NAME"
 
           FILES=(workspace.tar.gz projects.tar.gz omx-home-data.tar.gz omx-runs-data.tar.gz opencode-data.tar.gz opencode-config.tar.gz claude-data.tar.gz claude-json.tar.gz codex-data.tar.gz shell-state.tar.gz herdr-config.tar.gz herdr-worktrees.tar.gz cargo-home.tar.gz snapshot-manifest.json checksums.sha256)
