@@ -243,7 +243,9 @@ jobs:
           fi
           docker run "${DOCKER_ARGS[@]}" "$DEV_IMAGE:$DEV_TAG" sleep infinity
 
-          docker exec -u 0 "$CONTAINER_NAME" bash -Eeuc '
+          # A quoted heredoc avoids the nested single quotes that break a
+          # single-quoted `bash -Eeuc '...'` argument (matches arch-remote.yml).
+          docker exec -i -u 0 "$CONTAINER_NAME" bash -Eeuc "$(cat <<'CONTAINER_SSH_SETUP'
             install -d -o remote -g remote -m 0700 /home/remote/.ssh
             install -o remote -g remote -m 0600 /run/pizzabi-ssh/authorized_keys /home/remote/.ssh/authorized_keys
             usermod -aG sudo remote
@@ -302,7 +304,8 @@ jobs:
             /usr/sbin/sshd
             chown -R remote:remote /home/remote/Projects /home/remote/.omx /home/remote/.omx-runs /home/remote/.local/share/opencode /home/remote/.config/opencode /home/remote/.claude /home/remote/.claude-json-state /home/remote/.codex /herdr-config /home/remote/.cargo /workspace /shell-state
             chmod 700 /home/remote/.claude /home/remote/.codex 2>/dev/null || true
-          '
+          CONTAINER_SSH_SETUP
+          )"
           for attempt in $(seq 1 30); do
             if docker exec "$CONTAINER_NAME" bash -c 'ss -lnt | grep -q ":2222 "'; then break; fi
             sleep 2
