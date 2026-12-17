@@ -69,7 +69,7 @@ Before dispatching, configure these Actions secrets/variables in the primary rep
 | Secret | `TS_AUTHKEY` | Tailscale auth key for the temporary GitHub-hosted VM |
 | Variable | `PIZZABI_STATE_AGE_RECIPIENT` | Public age recipient used to encrypt the next snapshot |
 
-The state package must remain private and grant this repository Actions access to pull and publish packages. The workflow requires a pre-existing state image (normally `latest`) and the immutable development image tag. Its default development tag is the currently selected `sha-414e8e8b5ac6`; confirm that tag exists before first use.
+The state package must remain private and grant this repository Actions access to pull and publish packages. The workflow requires a pre-existing state image (normally `latest`) and the immutable development image tag. Its default development tag is the currently selected `sha-ad6b008735d7`; confirm that tag exists before first use.
 
 Open **Actions → GHCR Primary Remote Runner (Experimental) → Run workflow** on `Singh`. Select the state tag, immutable development image tag, and a 15–300 minute session duration. The job summary displays the Tailscale IPv4 address and SSH command. Cancel the workflow to end the session early. At shutdown, the workflow archives the 13 persistent directories, validates checksums, encrypts all 15 source files, publishes a unique immutable state tag, pulls it back for verification, and only then advances `latest`.
 

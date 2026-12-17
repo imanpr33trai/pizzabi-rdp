@@ -11,7 +11,7 @@ on:
       development_image_tag:
         description: "Prebuilt Ubuntu development image tag (use an immutable sha-* tag)"
         required: true
-        default: sha-414e8e8b5ac6
+        default: sha-ad6b008735d7
         type: string
       session_timeout_minutes:
         description: "Maximum remote session duration (15-300 minutes)"
