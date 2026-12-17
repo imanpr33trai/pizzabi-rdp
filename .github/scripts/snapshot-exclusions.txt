@@ -15,6 +15,10 @@ out
 .cargo
 .rustup
 
+# Oh My Pi daemon sockets are transient IPC endpoints; tar cannot archive Unix sockets.
+omp-data:/run/daemon/daemon.sock
+omp-data:/run/daemon/touch.sock
+
 # Hermes installer checkout is reproducible; persisted user state remains in ~/.hermes.
 hermes-data:/hermes-agent
 hermes-data:/tools

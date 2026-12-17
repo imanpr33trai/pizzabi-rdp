@@ -9,6 +9,7 @@ GRACE="${QUIESCE_GRACE_SECONDS:-10}"
 
 PERSIST_PATHS=(
   /workspace /home/remote/Projects /home/remote/.omx /home/remote/.omx-runs
+  /home/remote/.omp
   /home/remote/.herdr /home/remote/.herdr/worktrees
   /home/remote/.local/share/opencode /home/remote/.config/opencode
   /home/remote/.codex /home/remote/.hermes /claude-data /claude-json
@@ -19,7 +20,7 @@ if [ -n "${QUIESCE_PATHS:-}" ]; then
 fi
 
 PROTECT_COMM='^(sshd|tailscaled|tailscale|docker-init|Runner\.Listener|Runner\.Worker)(:.*)?$'
-WRITER_COMMS='^(cargo|rustc|rust-analyzer|zed-remote-ser|tmux(: server)?|bun|node|npm|gradle|java|emulator|qemu-system|adb|omx|opencode|claude|codex|hermes|herdr|anthropic-prox|responses_prox)$'
+WRITER_COMMS='^(cargo|rustc|rust-analyzer|zed-remote-ser|tmux(: server)?|bun|node|npm|gradle|java|emulator|qemu-system|adb|omx|omp|opencode|claude|codex|hermes|herdr|anthropic-prox|responses_prox)$'
 
 REMOTE_UID="$(id -u "$REMOTE_USER" 2>/dev/null)" || {
   echo "User $REMOTE_USER not found; nothing to quiesce."

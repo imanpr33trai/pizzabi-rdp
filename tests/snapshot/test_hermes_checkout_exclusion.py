@@ -12,6 +12,7 @@ import io
 import json
 import os
 import subprocess
+import socket
 import tarfile
 import tempfile
 import unittest
@@ -303,14 +304,55 @@ class HermesFixtureExclusionTests(unittest.TestCase):
         self.assertFalse(staged.joinpath("tools").exists())
         self.assertTrue(staged.joinpath("plugins/tools/plugin-tool.sh").is_file())
 
-    def test_exclusions_file_contains_only_component_root_rules(self):
+    def test_exclusions_file_contains_expected_component_scoped_rules(self):
         rules = [
             line.strip()
             for line in EXCLUSIONS.read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.strip().startswith("#")
         ]
         scoped = [rule for rule in rules if ":" in rule]
-        self.assertEqual(scoped, ["hermes-data:/hermes-agent", "hermes-data:/tools"])
+        self.assertEqual(
+            scoped,
+            [
+                "omp-data:/run/daemon/daemon.sock",
+                "omp-data:/run/daemon/touch.sock",
+                "hermes-data:/hermes-agent",
+                "hermes-data:/tools",
+            ],
+        )
+
+    def test_omp_daemon_sockets_are_excluded_but_agent_state_is_archived(self):
+        with tempfile.TemporaryDirectory(prefix="omp-socket-fixture-") as temp:
+            root = Path(temp)
+            source = root / "omp"
+            daemon = source / "run" / "daemon"
+            daemon.mkdir(parents=True)
+            state = source / "sessions" / "session.json"
+            state.parent.mkdir(parents=True)
+            state.write_text('{"session": "synthetic"}\\n', encoding="utf-8")
+
+            sockets = []
+            try:
+                for name in ("daemon.sock", "touch.sock"):
+                    endpoint = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    endpoint.bind(str(daemon / name))
+                    sockets.append(endpoint)
+
+                staged, archive = stage_and_archive(
+                    source, root / "staged", root / "omp-data.tar.gz",
+                    EXCLUSIONS, component="omp-data",
+                )
+                self.assertFalse((staged / "run" / "daemon" / "daemon.sock").exists())
+                self.assertFalse((staged / "run" / "daemon" / "touch.sock").exists())
+                self.assertEqual(
+                    (staged / "sessions" / "session.json").read_text(encoding="utf-8"),
+                    '{"session": "synthetic"}\\n',
+                )
+                audited = run_audit(staged, archive, EXCLUSIONS, component="omp-data")
+                self.assertEqual(audited.returncode, 0, audited.stdout + audited.stderr)
+            finally:
+                for endpoint in sockets:
+                    endpoint.close()
 
 
 class PersistenceFeatureFlagTests(unittest.TestCase):

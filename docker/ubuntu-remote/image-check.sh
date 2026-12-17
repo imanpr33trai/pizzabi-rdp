@@ -4,7 +4,7 @@ set -Eeuo pipefail
 failures=0
 required_commands=(
   bash git sshd sudo
-  node npm omx
+  node npm omx python3
   java gh
   rustup rustc cargo
   sdkmanager adb avdmanager emulator

@@ -215,6 +215,7 @@ for name in "${CANDIDATES[@]}"; do
     projects) target_name=remote-projects ;;
     omx-home-data) target_name=remote-omx-home-data ;;
     omx-runs-data) target_name=remote-omx-runs-data ;;
+    omp-data) target_name=remote-omp-data ;;
     opencode-data) target_name=remote-opencode-data ;;
     opencode-config) target_name=remote-opencode-config ;;
     claude-data) target_name=remote-claude-data ;;

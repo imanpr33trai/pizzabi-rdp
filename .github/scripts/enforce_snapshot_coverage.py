@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Prevent snapshots from dropping previously restored workspace/OpenCode state."""
+"""Prevent snapshots from dropping previously restored workspace and agent state."""
 from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
 
-REQUIRED_COMPONENTS = ("workspace", "opencode-data", "opencode-config")
+REQUIRED_COMPONENTS = ("workspace", "opencode-data", "opencode-config", "omp-data")
 
 def read_names(path: Path) -> set[str]:
     if not path.is_file():
@@ -100,7 +100,7 @@ def main() -> int:
             print(f"::error::Snapshot non-regression guard: {message}.", file=sys.stderr)
         print("::error::Refusing to publish this snapshot; preserve the previous artifact.", file=sys.stderr)
         return 1
-    print("Snapshot non-regression guard passed for workspace, opencode-data and opencode-config.")
+    print("Snapshot non-regression guard passed for workspace, OpenCode and OMP state.")
     return 0
 
 if __name__ == "__main__":

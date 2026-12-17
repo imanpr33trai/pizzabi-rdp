@@ -226,7 +226,7 @@ class SnapshotCoverageTests(unittest.TestCase):
             restored = root / "restored.txt"
             success.write_text("workspace\n", encoding="utf-8")
             restored.write_text("workspace\nopencode-data\nopencode-config\n", encoding="utf-8")
-            sources = {name: root / name for name in ("workspace", "opencode-data", "opencode-config")}
+            sources = {name: root / name for name in ("workspace", "opencode-data", "opencode-config", "omp-data")}
             for path in sources.values():
                 path.mkdir()
             result = self.run_guard(success, restored, sources)
@@ -259,6 +259,7 @@ class SnapshotCoverageTests(unittest.TestCase):
                 "workspace": root / "workspace",
                 "opencode-data": root / "opencode-data",
                 "opencode-config": root / "opencode-config",
+                "omp-data": root / "omp-data",
             }
             for path in sources.values():
                 path.mkdir()
@@ -274,7 +275,7 @@ class SnapshotCoverageTests(unittest.TestCase):
             restored = root / "restored.txt"
             success.write_text("", encoding="utf-8")
             restored.write_text("workspace\n", encoding="utf-8")
-            sources = {name: root / name for name in ("workspace", "opencode-data", "opencode-config")}
+            sources = {name: root / name for name in ("workspace", "opencode-data", "opencode-config", "omp-data")}
             for path in sources.values():
                 path.mkdir()
             result = self.run_guard(success, restored, sources)
@@ -289,7 +290,7 @@ class WorkflowReadOnlyStagingTests(unittest.TestCase):
         snapshot = content.index("      - name: Create Workspace Snapshot")
         self.assertLess(stop, quiesce)
         self.assertLess(quiesce, snapshot)
-        self.assertIn("'(^|/)(opencode|claude|codex|hermes|herdr)([[:space:]]|$)'", content)
+        self.assertIn("'(^|/)(opencode|claude|codex|hermes|herdr|omp)([[:space:]]|$)'", content)
         snapshot_step = content[snapshot:content.index("\n      - name:", snapshot + 10)]
         stage_start = snapshot_step.index("          snapshot_archive() {")
         stage = snapshot_step[stage_start:]

@@ -444,6 +444,84 @@ jobs:
             done
           '
 
+      - name: Start Herdr Server
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          docker exec -i -u remote -e HOME=/home/remote -e USER=remote "$CONTAINER_NAME" bash -s <<'START_HERDR_SERVER'
+          set -Eeuo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
+          HERDR_BIN="$(command -v herdr)" || {
+            echo "Herdr CLI is not installed; cannot start the Herdr server."
+            exit 1
+          }
+
+          STATE_DIR="$HOME/.local/state/pizzabi-herdr"
+          RUN_DIR="$HOME/.local/run/pizzabi-herdr"
+          LOG_FILE="$STATE_DIR/server.log"
+          PID_FILE="$RUN_DIR/server.pid"
+          mkdir -p "$STATE_DIR" "$RUN_DIR"
+          chmod 700 "$STATE_DIR" "$RUN_DIR"
+
+          # "herdr status server" exits successfully even when the server is not
+          # running. Parse its JSON state instead of trusting exit codes or PIDs.
+          herdr_server_running() {
+            local status_json
+            status_json="$(herdr status server --json 2>/dev/null)" || return 1
+            python3 -c '
+          import json
+          import sys
+
+          try:
+              status = json.load(sys.stdin)
+          except (json.JSONDecodeError, TypeError):
+              raise SystemExit(1)
+
+          raise SystemExit(
+              0 if status.get("status") == "running" and status.get("running") is True else 1
+          )
+          ' <<< "$status_json"
+          }
+
+          ensure_herdr_server() {
+            if herdr_server_running; then
+              echo "Herdr server is already running; leaving the restored server untouched."
+              return 0
+            fi
+
+            rm -f "$PID_FILE"
+            echo "Starting the Herdr headless server..."
+            cd "$HOME"
+            nohup "$HERDR_BIN" server >> "$LOG_FILE" 2>&1 </dev/null &
+            local herdr_pid="$!"
+            printf '%s\n' "$herdr_pid" > "$PID_FILE"
+
+            local herdr_ready=false
+            for attempt in $(seq 1 30); do
+              if herdr_server_running; then
+                herdr_ready=true
+                break
+              fi
+              if ! kill -0 "$herdr_pid" 2>/dev/null; then
+                break
+              fi
+              sleep 1
+            done
+
+            if [ "$herdr_ready" != true ]; then
+              echo "Herdr server did not become ready. Recent log output:"
+              tail -80 "$LOG_FILE" 2>/dev/null || true
+              return 1
+            fi
+
+            echo "Herdr server is running (PID $herdr_pid)."
+            herdr status server
+          }
+
+          ensure_herdr_server
+          START_HERDR_SERVER
+
       - name: Verify Full Development Environment
         shell: bash
         run: |
@@ -507,9 +585,61 @@ jobs:
           set -Eeuo pipefail
           sleep "$(( SESSION_TIMEOUT * 60 ))"
 
+      - name: Stop Herdr Server Before Snapshot
+        id: stop_herdr
+        if: always() && inputs.publish_state
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+
+          # Herdr flushes pane layout and session references on graceful stop, so
+          # stop it before the snapshot archives the persistent directories. Only
+          # the Herdr server is stopped; OpenCode, Claude, Codex and the agent
+          # proxies keep running, and no PID files or logs are removed here.
+          if [ "$(docker container inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null || true)" != "true" ]; then
+            echo "Development container is unavailable; there is no Herdr server to stop."
+            exit 0
+          fi
+
+          if timeout 60 docker exec -i -u remote -e HOME=/home/remote -e USER=remote "$CONTAINER_NAME" bash -s <<'STOP_HERDR_SERVER'
+          set -Eeuo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
+          if ! command -v herdr >/dev/null 2>&1; then
+            echo "Herdr CLI is not installed; there is no Herdr server to stop."
+            exit 0
+          fi
+          status_json="$(herdr status server --json 2>/dev/null || true)"
+          server_running="$(printf '%s' "$status_json" | python3 -c '
+          import json
+          import sys
+
+          try:
+              status = json.load(sys.stdin)
+          except (json.JSONDecodeError, TypeError):
+              print("unknown")
+          else:
+              print("yes" if status.get("status") == "running" and status.get("running") is True else "no")
+          ' 2>/dev/null || true)"
+          if [ "$server_running" = "no" ]; then
+            echo "Herdr server is not running; nothing to stop."
+            exit 0
+          fi
+          if [ "$server_running" != "yes" ]; then
+            echo "Herdr server status is unconfirmed; attempting a graceful stop anyway."
+          fi
+          herdr server stop
+          STOP_HERDR_SERVER
+          then
+            echo "Herdr server stopped gracefully (or was already stopped)."
+          else
+            echo "Herdr server did not stop cleanly. Recent Herdr server log:"
+            docker exec -u remote "$CONTAINER_NAME" tail -80 /home/remote/.local/state/pizzabi-herdr/server.log 2>/dev/null || true
+            exit 1
+          fi
+
       - name: Snapshot, encrypt, verify and publish state
         id: snapshot
-        if: always() && inputs.publish_state
+        if: always() && inputs.publish_state && steps.stop_herdr.outcome == 'success'
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
@@ -526,7 +656,50 @@ jobs:
 
           make_archive() {
             local name="$1" source="$2"
-            sudo tar -czf "$OUT/$name.tar.gz" -C "$source" .
+            # Component-scoped exclusion policy, identical to arch-remote.yml:
+            # general build-output rules for workspace, projects and
+            # herdr-worktrees; OpenCode worktree rules for opencode-data.
+            local exclusions_file="/dev/null"
+            case "$name" in
+              workspace|projects|herdr-worktrees)
+                exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt" ;;
+              opencode-data)
+                exclusions_file="$GITHUB_WORKSPACE/.github/scripts/opencode-data-exclusions.txt" ;;
+            esac
+            local -a RSYNC_EXCLUDES=() TAR_EXCLUDES=()
+            local rsync_args tar_args
+            rsync_args="$(python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" --exclusions "$exclusions_file" --component "$name" --print-rsync-args)" || {
+              echo "::error::Could not compute rsync exclusion arguments for $name."
+              exit 1
+            }
+            tar_args="$(python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" --exclusions "$exclusions_file" --component "$name" --print-tar-args)" || {
+              echo "::error::Could not compute tar exclusion arguments for $name."
+              exit 1
+            }
+            [ -n "$rsync_args" ] && mapfile -t RSYNC_EXCLUDES <<< "$rsync_args"
+            [ -n "$tar_args" ] && mapfile -t TAR_EXCLUDES <<< "$tar_args"
+
+            # Stage a filtered copy under $RUNNER_TEMP and archive the staging copy,
+            # never the live mount; exclusions must never mutate live state.
+            local staged_source="$RUNNER_TEMP/snapshot-source-$name"
+            sudo rm -rf "$staged_source"
+            mkdir -m 700 -p "$staged_source"
+            if ! sudo rsync -aH "${RSYNC_EXCLUDES[@]}" "$source/" "$staged_source/"; then
+              echo "::error::Could not stage $name for archiving."
+              exit 1
+            fi
+            sudo chown -R "$(id -u):$(id -g)" "$staged_source"
+            if ! tar "${TAR_EXCLUDES[@]}" -czf "$OUT/$name.tar.gz" -C "$staged_source" .; then
+              echo "::error::Could not create archive for $name."
+              exit 1
+            fi
+            if ! python3 "$GITHUB_WORKSPACE/.github/scripts/audit_archive.py" \
+              --source "$staged_source" --archive "$OUT/$name.tar.gz" \
+              --exclusions "$exclusions_file" --component "$name"; then
+              echo "::error::Archive audit failed for $name; refusing to publish it."
+              exit 1
+            fi
+            rm -rf "$staged_source" || sudo rm -rf "$staged_source"
           }
           make_archive workspace "$STATE/workspace"
           make_archive projects "$STATE/projects"

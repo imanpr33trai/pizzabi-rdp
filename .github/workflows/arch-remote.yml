@@ -269,6 +269,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/remote-projects"
           mkdir -p "$RUNNER_TEMP/remote-omx-home-data"
           mkdir -p "$RUNNER_TEMP/remote-omx-runs-data"
+          mkdir -p "$RUNNER_TEMP/remote-omp-data"
           mkdir -p "$RUNNER_TEMP/remote-opencode-data"
           mkdir -p "$RUNNER_TEMP/remote-opencode-config"
           mkdir -p "$RUNNER_TEMP/remote-claude-data"
@@ -312,6 +313,7 @@ jobs:
             --volume "$RUNNER_TEMP/remote-projects:/home/remote/Projects"
             --volume "$RUNNER_TEMP/remote-omx-home-data:/home/remote/.omx"
             --volume "$RUNNER_TEMP/remote-omx-runs-data:/home/remote/.omx-runs"
+            --volume "$RUNNER_TEMP/remote-omp-data:/home/remote/.omp"
             --volume "$RUNNER_TEMP/remote-opencode-data:/home/remote/.local/share/opencode"
             --volume "$RUNNER_TEMP/remote-opencode-config:/home/remote/.config/opencode"
             --volume "$RUNNER_TEMP/remote-claude-data:/claude-data"
@@ -478,6 +480,19 @@ jobs:
           ln -sfn /herdr-config /home/remote/.config/herdr
           ln -sfn /cargo-home /home/remote/.cargo
 
+          # Interactive Herdr/SSH Bash shells do not necessarily read /etc/profile.d.
+          # Keep Cargo available in every new interactive shell without replacing
+          # the user's existing persisted shell configuration.
+          if ! grep -Fq "# Pizzabi Cargo PATH" /shell-state/.bashrc; then
+            cat >> /shell-state/.bashrc <<'PIZZABI_CARGO_PATH'
+
+          # Pizzabi Cargo PATH
+          export CARGO_HOME="$HOME/.cargo"
+          export RUSTUP_HOME="$HOME/.rustup"
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          PIZZABI_CARGO_PATH
+          fi
+
           chmod 700 /home/remote/.ssh
           ssh-keygen -A
 
@@ -588,6 +603,16 @@ jobs:
             rustc --version
             cargo --version
           '
+
+          log "Installing Oh My Pi (omp) coding agent..."
+          su - remote -s /bin/bash <<'OMP_INSTALL'
+          set -Eeuo pipefail
+          export PATH="$HOME/.local/bin:$PATH"
+          curl -fsSL https://omp.sh/install | sh
+          command -v omp
+          omp --version
+          OMP_INSTALL
+          log "Oh My Pi is installed; its ~/.omp state is on a persistent mount."
 
           log "Installing Android SDK API 36 packages and accepting licenses..."
           su - remote -s /bin/bash -c '
@@ -1067,6 +1092,7 @@ jobs:
             "$RUNNER_TEMP/remote-projects=/home/remote/Projects" \
             "$RUNNER_TEMP/remote-omx-home-data=/home/remote/.omx" \
             "$RUNNER_TEMP/remote-omx-runs-data=/home/remote/.omx-runs" \
+            "$RUNNER_TEMP/remote-omp-data=/home/remote/.omp" \
             "$RUNNER_TEMP/remote-opencode-data=/home/remote/.local/share/opencode" \
             "$RUNNER_TEMP/remote-opencode-config=/home/remote/.config/opencode" \
             "$RUNNER_TEMP/remote-claude-data=/claude-data" \
@@ -1135,6 +1161,7 @@ jobs:
             /home/remote/Projects \
             /home/remote/.omx \
             /home/remote/.omx-runs \
+            /home/remote/.omp \
             /home/remote/.local/share/opencode \
             /home/remote/.config/opencode \
             /claude-data \
@@ -1349,7 +1376,9 @@ jobs:
 
           docker exec -i -u remote -e HOME=/home/remote -e USER=remote linux-remote bash -s <<'START_HERDR_SERVER'
           set -Eeuo pipefail
-          export PATH="$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
+          export CARGO_HOME="$HOME/.cargo"
+          export RUSTUP_HOME="$HOME/.rustup"
+          export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$HOME/.opencode/bin:$PATH"
           HERDR_BIN="$(command -v herdr)" || {
             echo "Herdr CLI is not installed; cannot start the Herdr server."
             exit 1
@@ -1361,6 +1390,38 @@ jobs:
           PID_FILE="$RUN_DIR/server.pid"
           mkdir -p "$STATE_DIR" "$RUN_DIR"
           chmod 700 "$STATE_DIR" "$RUN_DIR"
+
+          # Set the shell for newly created Herdr interactive panes explicitly.
+          # Do this after state restore so a persisted config cannot override it.
+          python3 - <<'PY'
+          from pathlib import Path
+          import tomllib
+
+          path = Path.home() / ".config" / "herdr" / "config.toml"
+          path.parent.mkdir(parents=True, exist_ok=True)
+          lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+          section = "[terminal]"
+          start = next((i for i, line in enumerate(lines) if line.strip() == section), None)
+          if start is None:
+              if lines and lines[-1].strip():
+                  lines.append("")
+              lines.extend([section, 'default_shell = "/bin/bash"'])
+          else:
+              end = next(
+                  (i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")),
+                  len(lines),
+              )
+              for i in range(start + 1, end):
+                  if lines[i].split("=", 1)[0].strip() == "default_shell":
+                      lines[i] = 'default_shell = "/bin/bash"'
+                      break
+              else:
+                  lines.insert(end, 'default_shell = "/bin/bash"')
+          path.write_text("\n".join(lines).rstrip() + "\n", encoding="utf-8")
+          config = tomllib.loads(path.read_text(encoding="utf-8"))
+          if config.get("terminal", {}).get("default_shell") != "/bin/bash":
+              raise SystemExit("Herdr terminal.default_shell was not set to /bin/bash")
+          PY
 
           # "herdr status server" exits successfully even when the server is not
           # running. Read its JSON state instead of treating exit code 0 as readiness.
@@ -1463,6 +1524,7 @@ jobs:
             claude --version
             gh --version
             opencode --version
+            omp --version
             codex --version
             herdr --version
             sdkmanager --version
@@ -1640,7 +1702,7 @@ jobs:
           stop_remote_processes() {
             local signal="$1"
             local patterns=(
-              '(^|/)(opencode|claude|codex|hermes|herdr)([[:space:]]|$)'
+              '(^|/)(opencode|claude|codex|hermes|herdr|omp)([[:space:]]|$)'
               'hermes gateway run'
               'opencode.*(serve|web|server)'
               '(^|/)(rproxy\.sh|anthropic-proxy|responses_proxy\.cjs)([[:space:]]|$)'
@@ -1785,7 +1847,7 @@ jobs:
           # state. Fix mounted directory ownership for host-side archive creation.
           chown -R "$HOST_UID:$HOST_GID" \
             /workspace /home/remote/Projects /home/remote/.omx /home/remote/.omx-runs \
-            /claude-data /claude-json /herdr-config /cargo-home \
+            /home/remote/.omp /claude-data /claude-json /herdr-config /cargo-home \
             /home/remote/.herdr/worktrees \
             /home/remote/Projects /home/remote/.omx \
             /home/remote/.local/share/opencode /home/remote/.config/opencode \
@@ -1812,6 +1874,7 @@ jobs:
               "$RUNNER_TEMP/remote-projects" \
               "$RUNNER_TEMP/remote-omx-home-data" \
               "$RUNNER_TEMP/remote-omx-runs-data" \
+              "$RUNNER_TEMP/remote-omp-data" \
               "$RUNNER_TEMP/remote-opencode-data" \
               "$RUNNER_TEMP/remote-opencode-config" \
               "$RUNNER_TEMP/remote-claude-data" \
@@ -1861,6 +1924,7 @@ jobs:
             "$RUNNER_TEMP/remote-projects=/home/remote/Projects" \
             "$RUNNER_TEMP/remote-omx-home-data=/home/remote/.omx" \
             "$RUNNER_TEMP/remote-omx-runs-data=/home/remote/.omx-runs" \
+            "$RUNNER_TEMP/remote-omp-data=/home/remote/.omp" \
             "$RUNNER_TEMP/remote-opencode-data=/home/remote/.local/share/opencode" \
             "$RUNNER_TEMP/remote-opencode-config=/home/remote/.config/opencode" \
             "$RUNNER_TEMP/remote-claude-data=/claude-data" \
@@ -1939,6 +2003,9 @@ jobs:
                  [ "$RUNNER_ENABLE_HERMES_EXCLUSION" = "true" ]; then
               exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt"
             fi
+            if [ "$name" = "omp-data" ]; then
+              exclusions_file="$GITHUB_WORKSPACE/.github/scripts/snapshot-exclusions.txt"
+            fi
             if [ "$name" = "opencode-data" ]; then
               stage_attempts=5
               exclusions_file="$GITHUB_WORKSPACE/.github/scripts/opencode-data-exclusions.txt"
@@ -1975,7 +2042,7 @@ jobs:
             # Stage all mutable sources. Cargo home and shell-state are deliberately
             # left unstaged; all other persistence roots are copied before archiving.
             case "$name" in
-              workspace|projects|omx-home-data|omx-runs-data|opencode-data|opencode-config|claude-data|claude-json|codex-data|herdr-config|herdr-worktrees|hermes-data)
+              workspace|projects|omx-home-data|omx-runs-data|omp-data|opencode-data|opencode-config|claude-data|claude-json|codex-data|herdr-config|herdr-worktrees|hermes-data)
                 staged_source="$RUNNER_TEMP/snapshot-source-$name"
                 if ! mkdir -p "$staged_source"; then
                   echo "::warning::Skipping $name: could not create staging directory."
@@ -2076,6 +2143,7 @@ jobs:
           snapshot_archive projects "$RUNNER_TEMP/remote-projects" --build-excludes
           snapshot_archive omx-home-data "$RUNNER_TEMP/remote-omx-home-data"
           snapshot_archive omx-runs-data "$RUNNER_TEMP/remote-omx-runs-data"
+          snapshot_archive omp-data "$RUNNER_TEMP/remote-omp-data"
           snapshot_archive opencode-data "$RUNNER_TEMP/remote-opencode-data"
           snapshot_archive herdr-worktrees "$RUNNER_TEMP/remote-herdr-worktrees" --build-excludes
           snapshot_archive cargo-home "$RUNNER_TEMP/remote-cargo-home"
@@ -2130,7 +2198,8 @@ jobs:
             --manifest-dir "$ARTIFACT_RESTORE_DIR" \
             --source "workspace=$RUNNER_TEMP/remote-workspace" \
             --source "opencode-data=$RUNNER_TEMP/remote-opencode-data" \
-            --source "opencode-config=$RUNNER_TEMP/remote-opencode-config"; then
+            --source "opencode-config=$RUNNER_TEMP/remote-opencode-config" \
+            --source "omp-data=$RUNNER_TEMP/remote-omp-data"; then
             echo "::error::Snapshot non-regression guard rejected publication."
             echo "created=false" >> "$GITHUB_OUTPUT"
             exit 1
@@ -2225,6 +2294,7 @@ jobs:
             ${{ runner.temp }}/projects.tar.gz
             ${{ runner.temp }}/omx-home-data.tar.gz
             ${{ runner.temp }}/omx-runs-data.tar.gz
+            ${{ runner.temp }}/omp-data.tar.gz
             ${{ runner.temp }}/herdr-worktrees.tar.gz
             ${{ runner.temp }}/opencode-data.tar.gz
             ${{ runner.temp }}/opencode-config.tar.gz

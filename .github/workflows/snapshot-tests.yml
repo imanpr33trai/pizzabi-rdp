@@ -8,12 +8,14 @@ on:
       - ".github/scripts/**"
       - "tests/snapshot/**"
       - ".github/workflows/arch-remote.yml"
+      - ".github/workflows/ghcr-state-remote.yml"
       - ".github/workflows/snapshot-tests.yml"
   pull_request:
     paths:
       - ".github/scripts/**"
       - "tests/snapshot/**"
       - ".github/workflows/arch-remote.yml"
+      - ".github/workflows/ghcr-state-remote.yml"
       - ".github/workflows/snapshot-tests.yml"
   workflow_dispatch:
 
@@ -72,7 +74,8 @@ jobs:
       - name: Validate workflow YAML
         run: |
           ruby -e 'require "yaml"; ARGV.each { |path| YAML.parse_file(path); puts "YAML syntax OK: #{path}" }' \
-            .github/workflows/arch-remote.yml .github/workflows/snapshot-tests.yml
+            .github/workflows/arch-remote.yml .github/workflows/snapshot-tests.yml \
+            .github/workflows/ghcr-state-remote.yml
 
       - name: Run isolated snapshot carry-forward tests
         run: python3 -m unittest discover -s tests/snapshot -p 'test_*.py' -v

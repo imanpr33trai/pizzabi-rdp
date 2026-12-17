@@ -9,6 +9,11 @@ on:
       - "docker/ubuntu-remote/image-check.sh"
       - ".github/workflows/build-ubuntu-remote-image.yml"
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "docker/ubuntu-remote/Dockerfile"
+      - "docker/ubuntu-remote/image-check.sh"
+      - ".github/workflows/build-ubuntu-remote-image.yml"
 
 permissions:
   contents: read
@@ -63,6 +68,7 @@ jobs:
             "${IMAGE_NAME}:${{ steps.tags.outputs.stable }}"
 
       - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/Singh'
         env:
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -71,6 +77,7 @@ jobs:
             docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 
       - name: Publish stable and immutable image tags
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/Singh'
         run: |
           set -euo pipefail
           docker push "${IMAGE_NAME}:${{ steps.tags.outputs.stable }}"
